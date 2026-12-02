@@ -1,0 +1,233 @@
+﻿import { useState, useEffect } from 'react'
+import { Wand2, Sparkles, RefreshCw, PlusCircle, AlertCircle, Copy, Check } from 'lucide-react'
+import { CATEGORY_OPTIONS } from '../data/initialPosts'
+import { fetchLocalModels, generateWithOllama } from '../services/ollamaService'
+
+const MODE_OPTIONS = [
+  { id: 'post', label: 'Post Instagram (Copy + Hashtags)' },
+  { id: 'reel', label: 'Guion para Reel (Gancho + Cierre)' },
+  { id: 'luna', label: 'Prompt visual con Luna' },
+]
+
+export function AiStudioPanel({ onSaveToLibrary }) {
+  const [models, setModels] = useState([])
+  const [selectedModel, setSelectedModel] = useState('')
+  const [statusMsg, setStatusMsg] = useState('Comprobando modelos en Ollama...')
+  const [isOffline, setIsOffline] = useState(false)
+  const [mode, setMode] = useState('post')
+  const [category, setCategory] = useState('Motivación')
+  const [topic, setTopic] = useState('')
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [resultText, setResultText] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [savedNotice, setSavedNotice] = useState(false)
+
+  async function loadModels() {
+    setStatusMsg('Conectando con Ollama local...')
+    setIsOffline(false)
+    try {
+      const list = await fetchLocalModels()
+      setModels(list)
+      if (list.length > 0) {
+        const preferred = list.find(m => m.includes('gemma4')) || list.find(m => m.includes('coder')) || list[0]
+        setSelectedModel(preferred)
+        setStatusMsg(`${list.length} modelo(s) local(es) listo(s)`)
+      } else {
+        setStatusMsg('Ollama activo, pero sin modelos descargados.')
+      }
+    } catch {
+      setIsOffline(true)
+      setStatusMsg('Ollama no está activo en localhost:11434 (puedes iniciarlo con "ollama serve").')
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    async function initModels() {
+      try {
+        const list = await fetchLocalModels()
+        if (cancelled) return
+        setModels(list)
+        if (list.length > 0) {
+          const preferred = list.find(m => m.includes('gemma4')) || list.find(m => m.includes('coder')) || list[0]
+          setSelectedModel(preferred)
+          setStatusMsg(`${list.length} modelo(s) local(es) listo(s)`)
+          setIsOffline(false)
+        } else {
+          setStatusMsg('Ollama activo, pero sin modelos descargados.')
+          setIsOffline(false)
+        }
+      } catch {
+        if (cancelled) return
+        setIsOffline(true)
+        setStatusMsg('Ollama no está activo en localhost:11434 (puedes iniciarlo con "ollama serve").')
+      }
+    }
+    initModels()
+    return () => { cancelled = true }
+  }, [])
+
+  function buildPrompt() {
+    const cleanTopic = topic.trim() || `un mensaje inspirador sobre ${category.toLowerCase()}`
+    if (mode === 'reel') {
+      return `Eres el estratega creativo de @taviis21 en Instagram (marca NEURA SOCIAL, tono cercano, elegante y motivador).
+Crea un guion corto para un Reel de 20 segundos en español sobre "${cleanTopic}" dentro de la categoría "${category}".
+Formato exacto:
+TÍTULO: (frase corta)
+GUION:
+- GANCHO (0-3s): ...
+- DESARROLLO (3-15s): ...
+- CIERRE (15-20s): ...
+HASHTAGS: 5 hashtags relevantes en español.`
+    }
+    if (mode === 'luna') {
+      return `Crea un prompt detallado en español e inglés para generar una ilustración estética (paleta negro profundo, violeta, azul eléctrico y dorado navideño) protagonizada por la mascota "Luna", vinculada al tema "${cleanTopic}" (${category}). Incluye también una frase breve de Luna para acompañar el post.`
+    }
+    return `Eres el estratega creativo de @taviis21 en Instagram (marca NEURA SOCIAL).
+Redacta en español una publicación lista para copiar y pegar sobre "${cleanTopic}" dentro de la categoría "${category}".
+Formato exacto:
+TÍTULO: (frase gancho corta)
+COPY: (2-3 líneas emotivas, claras y sin clichés vacíos)
+HASHTAGS: (6 hashtags relevantes en español separados por espacios)`
+  }
+
+  async function handleGenerate(e) {
+    e.preventDefault()
+    if (!selectedModel || isGenerating) return
+    setIsGenerating(true)
+    setSavedNotice(false)
+    try {
+      const output = await generateWithOllama({
+        model: selectedModel,
+        prompt: buildPrompt(),
+      })
+      setResultText(output)
+    } catch (err) {
+      setResultText(`No se pudo generar contenido: ${err.message}. Verifica que Ollama esté encendido.`)
+    } finally {
+      setIsGenerating(false)
+    }
+  }
+
+  function handleCopyResult() {
+    if (!resultText) return
+    navigator.clipboard.writeText(resultText)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  function handleSaveDraft() {
+    if (!resultText) return
+    const lines = resultText.split('\n').map(l => l.trim()).filter(Boolean)
+    const titleLine = lines.find(l => l.toUpperCase().startsWith('TÍTULO:') || l.toUpperCase().startsWith('TITULO:'))
+    const extractedTitle = titleLine
+      ? titleLine.replace(/^T[ÍI]TULO:\s*/i, '').slice(0, 80)
+      : (topic.trim() || `Idea IA · ${category}`)
+
+    const hashtagLine = lines.find(l => l.toUpperCase().startsWith('HASHTAGS:'))
+    const extractedHashtags = hashtagLine
+      ? hashtagLine.replace(/^HASHTAGS:\s*/i, '')
+      : '#neurasocial #taviis21'
+
+    onSaveToLibrary({
+      id: Date.now(),
+      title: extractedTitle,
+      type: mode === 'reel' ? 'Reel' : 'Imagen',
+      category,
+      status: 'Borrador',
+      date: '26 NOV',
+      scheduledDate: '2026-11-26',
+      color: mode === 'reel' ? 'blue' : 'purple',
+      imageUrl: '',
+      copy: mode === 'reel' ? '' : resultText,
+      hashtags: extractedHashtags,
+      script: mode === 'reel' ? resultText : '',
+    })
+    setSavedNotice(true)
+  }
+
+  return (
+    <div className="panel page-panel ai-studio-panel">
+      <div className="ai-status-bar">
+        <span className={`ai-dot ${isOffline ? 'offline' : 'online'}`} />
+        <small>{statusMsg}</small>
+        <button type="button" className="icon-action" title="Refrescar modelos" onClick={loadModels}>
+          <RefreshCw size={14} />
+        </button>
+      </div>
+
+      {isOffline && (
+        <div className="ai-warning-box">
+          <AlertCircle size={16} />
+          <span>Ollama está desconectado. El resto de NEURA-SOCIAL sigue funcionando al 100 % en local.</span>
+        </div>
+      )}
+
+      <form className="ai-form" onSubmit={handleGenerate}>
+        <div className="ai-form-grid">
+          <label className="field-group">
+            <span>Modelo local (Ollama)</span>
+            <select
+              className="post-select"
+              value={selectedModel}
+              onChange={e => setSelectedModel(e.target.value)}
+              disabled={models.length === 0}
+            >
+              {models.length === 0
+                ? <option value="">Sin modelos detectados</option>
+                : models.map(m => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+
+          <label className="field-group">
+            <span>Formato a generar</span>
+            <select className="post-select" value={mode} onChange={e => setMode(e.target.value)}>
+              {MODE_OPTIONS.map(opt => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
+            </select>
+          </label>
+
+          <label className="field-group">
+            <span>Categoría</span>
+            <select className="post-select" value={category} onChange={e => setCategory(e.target.value)}>
+              {CATEGORY_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </label>
+        </div>
+
+        <label className="field-group">
+          <span>Tema o idea clave</span>
+          <input
+            type="text"
+            className="post-input"
+            placeholder="Ej: Superar un día difícil sin perder el foco..."
+            value={topic}
+            onChange={e => setTopic(e.target.value)}
+          />
+        </label>
+
+        <button type="submit" className="primary-button" disabled={isGenerating || models.length === 0}>
+          <Wand2 size={16} />
+          {isGenerating ? 'Generando con IA local...' : 'Generar contenido con Luna AI'}
+        </button>
+      </form>
+
+      {resultText && (
+        <div className="ai-result-box">
+          <div className="ai-result-header">
+            <strong><Sparkles size={14} /> Propuesta generada</strong>
+            <div className="row-actions">
+              <button type="button" className="secondary-button compact-btn" onClick={handleCopyResult}>
+                {copied ? <><Check size={13} /> Copiado</> : <><Copy size={13} /> Copiar</>}
+              </button>
+              <button type="button" className="primary-button compact-btn" onClick={handleSaveDraft}>
+                <PlusCircle size={13} /> {savedNotice ? 'Guardado en Publicaciones' : 'Guardar borrador'}
+              </button>
+            </div>
+          </div>
+          <pre className="ai-result-text">{resultText}</pre>
+        </div>
+      )}
+    </div>
+  )
+}
+

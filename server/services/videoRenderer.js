@@ -1,0 +1,203 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import ffmpeg from 'fluent-ffmpeg'
+import { MUSIC_DIR, projectImagesDir, projectReelPath, projectDir } from '../config.js'
+
+const require = createRequire(import.meta.url)
+const ffmpegInstaller = require('@ffmpeg-installer/ffmpeg')
+ffmpeg.setFfmpegPath(ffmpegInstaller.path)
+
+const WIDTH = 1080
+const HEIGHT = 1920
+const FPS = 30
+
+const FONT_CANDIDATES = [
+  'C:/Windows/Fonts/arialbd.ttf',
+  'C:/Windows/Fonts/arial.ttf',
+  'C:/Windows/Fonts/seguisb.ttf',
+]
+
+function resolveFont() {
+  for (const candidate of FONT_CANDIDATES) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return 'Sans'
+}
+
+// Dentro de comillas simples ffmpeg trata el contenido como literal.
+// Sustituimos apóstrofes y colapsamos saltos de línea para no romper el grafo.
+function sanitizeSubtitle(text) {
+  return String(text || '')
+    .replace(/["'`]/g, '’')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function wrapSubtitle(text, maxChars = 24, maxLines = 2) {
+  const words = sanitizeSubtitle(text).split(/\s+/).filter(Boolean)
+  const lines = []
+  let current = ''
+  for (const word of words) {
+    if ((`${current} ${word}`).trim().length > maxChars && current) {
+      lines.push(current.trim())
+      current = word
+    } else {
+      current = `${current} ${word}`.trim()
+    }
+  }
+  if (current) lines.push(current.trim())
+  return lines.slice(0, maxLines)
+}
+
+function drawtextFilters(lines, font) {
+  const blocking = [
+    'expansion=none',
+    'fontcolor=white',
+    'fontsize=54',
+    'box=1',
+    'boxcolor=black@0.45',
+    'boxborderw=22',
+    'x=(w-text_w)/2',
+  ].join(':')
+
+  // Distribuye verticalmente en la zona segura (60%–80% de la altura).
+  const yStart = lines.length > 1 ? 0.64 : 0.7
+  const step = 0.08
+
+  return lines.map((line, index) => {
+    const y = (yStart + index * step).toFixed(2)
+    return `drawtext=fontfile='${font}':text='${line}':${blocking}:y=h*${y}`
+  })
+}
+
+function ffmpegRun(command) {
+  return new Promise((resolve, reject) => {
+    command
+      .on('error', err => reject(new Error(err.message)))
+      .on('end', () => resolve())
+      .run()
+  })
+}
+
+function renderScene({ projectId, scene, font }) {
+  const imagePath = path.join(projectImagesDir(projectId), `scene_${scene.sceneNumber}.png`)
+  if (!fs.existsSync(imagePath)) {
+    return Promise.reject(new Error(`No existe la imagen de la escena ${scene.sceneNumber}`))
+  }
+
+  const frames = Math.round(Number(scene.durationSeconds) * FPS)
+  const step = (0.14 / frames).toFixed(5)
+  const lines = wrapSubtitle(scene.subtitleText)
+
+  const graph = [
+    `scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase`,
+    `crop=${WIDTH * 2}:${HEIGHT * 2}`,
+    `zoompan=z='min(zoom+${step},1.15)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${WIDTH}x${HEIGHT}:fps=${FPS}`,
+    ...drawtextFilters(lines, font),
+  ].join(',')
+
+  const segmentPath = path.join(projectDir(projectId), `segment_${scene.sceneNumber}.mp4`)
+
+  const command = ffmpeg()
+    .input(imagePath)
+    .inputOptions('-loop', '1', '-framerate', String(FPS))
+    .outputOptions('-vf', graph)
+    .outputOptions('-t', String(scene.durationSeconds))
+    .outputOptions('-c:v', 'libx264')
+    .outputOptions('-preset', 'veryfast')
+    .outputOptions('-crf', '20')
+    .outputOptions('-pix_fmt', 'yuv420p')
+    .outputOptions('-r', String(FPS))
+    .outputOptions('-video_track_timescale', '30000')
+    .save(segmentPath)
+
+  return ffmpegRun(command).then(() => segmentPath)
+}
+
+function concatSegments(projectId, segmentPaths) {
+  const listPath = path.join(projectDir(projectId), 'segments.txt')
+  const content = segmentPaths
+    .map(p => `file '${String(p).replace(/\\/g, '/')}'`)
+    .join('\n')
+  fs.writeFileSync(listPath, content, 'utf8')
+
+  const joinedPath = path.join(projectDir(projectId), 'joined.mp4')
+  const command = ffmpeg()
+    .input(listPath)
+    .inputOptions('-f', 'concat', '-safe', '0')
+    .outputOptions('-c', 'copy')
+    .save(joinedPath)
+
+  return ffmpegRun(command).then(() => joinedPath)
+}
+
+function firstMusicFile() {
+  if (!fs.existsSync(MUSIC_DIR)) return null
+  const file = fs.readdirSync(MUSIC_DIR).find(name => /\.(mp3|m4a|wav|aac)$/i.test(name))
+  return file ? path.join(MUSIC_DIR, file) : null
+}
+
+function muxAudio({ projectId, joinedPath, totalDuration }) {
+  const outputPath = projectReelPath(projectId)
+  const musicPath = firstMusicFile()
+  const command = ffmpeg().input(joinedPath)
+
+  if (musicPath) {
+    command.input(musicPath).inputOptions('-stream_loop', '-1')
+    const fadeStart = Math.max(0, totalDuration - 1.5).toFixed(2)
+    command.outputOptions('-af', `volume=0.2,afade=t=out:st=${fadeStart}:d=1.5`)
+  } else {
+    command.input('anullsrc=channel_layout=stereo:sample_rate=44100').inputOptions('-f', 'lavfi')
+  }
+
+  command
+    .outputOptions('-map', '0:v:0')
+    .outputOptions('-map', '1:a:0')
+    .outputOptions('-c:v', 'copy')
+    .outputOptions('-c:a', 'aac')
+    .outputOptions('-b:a', '128k')
+    .outputOptions('-ar', '44100')
+    .outputOptions('-shortest')
+    .outputOptions('-movflags', '+faststart')
+    .save(outputPath)
+
+  return ffmpegRun(command).then(() => outputPath)
+}
+
+export async function renderReel({ projectId, scenes, onProgress }) {
+  if (!Array.isArray(scenes) || scenes.length === 0) {
+    throw new Error('No hay escenas para renderizar')
+  }
+  emit(onProgress, { stage: 'render', message: 'Preparando renderizado…' })
+
+  const font = resolveFont()
+  const segmentPaths = []
+
+  for (let i = 0; i < scenes.length; i += 1) {
+    emit(onProgress, {
+      stage: 'render',
+      message: `Renderizando escena ${i + 1}/${scenes.length}…`,
+      progress: Math.round(((i + 1) / scenes.length) * 80),
+    })
+    segmentPaths.push(await renderScene({ projectId, scene: scenes[i], font }))
+  }
+
+  emit(onProgress, { stage: 'render', message: 'Uniendo escenas…', progress: 85 })
+  const joinedPath = await concatSegments(projectId, segmentPaths)
+
+  const totalDuration = scenes.reduce((sum, s) => sum + Number(s.durationSeconds || 0), 0)
+  emit(onProgress, { stage: 'render', message: 'Añadiendo pista de audio…', progress: 95 })
+
+  const outputPath = await muxAudio({ projectId, joinedPath, totalDuration })
+  emit(onProgress, { stage: 'render', message: 'Reel listo.', progress: 100 })
+
+  return { outputPath, durationSeconds: totalDuration }
+}
+
+function emit(callback, payload) {
+  if (typeof callback === 'function') callback(payload)
+}
+
+export { FPS, WIDTH, HEIGHT }

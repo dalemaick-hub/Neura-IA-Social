@@ -1,0 +1,11 @@
+﻿:root {
+  --bg-void: #090914;
+  --bg-surface: #11111f;
+  --bg-elevated: #171527;
+  --border-subtle: #2a263d;
+  --text-primary: #f2efff;
+  --text-muted: #858098;
+  --accent-violet: #8554e9;
+  --accent-blue: #3c8bff;
+  --accent-gold: #e5c88c;
+}

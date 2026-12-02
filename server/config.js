@@ -1,0 +1,111 @@
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import dotenv from 'dotenv'
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url))
+
+export const ROOT_DIR = path.resolve(currentDir, '..')
+
+dotenv.config({ path: path.join(ROOT_DIR, '.env') })
+
+// Render inyecta el puerto de forma dinámica; en local .env define PORT=3001.
+export const PORT = Number(process.env.PORT || 10000)
+
+// Render define RENDER=true automáticamente en su entorno.
+export const ON_RENDER = process.env.RENDER === 'true'
+
+// Rutas configurables por entorno (en Render apuntan a /tmp, que es efímero).
+export const OUTPUT_DIR = process.env.OUTPUT_DIR
+  ? path.resolve(process.env.OUTPUT_DIR)
+  : path.join(ROOT_DIR, 'public', 'output')
+export const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(ROOT_DIR, 'data')
+export const MUSIC_DIR = path.join(ROOT_DIR, 'assets', 'music')
+export const POSTS_DB = path.join(DATA_DIR, 'posts.json')
+export const DIST_DIR = path.join(ROOT_DIR, 'dist')
+
+export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '')
+
+// Origen permitido para el frontend desplegado (Vercel). '*' refleja cualquiera.
+export const CORS_ORIGIN = process.env.CORS_ORIGIN || '*'
+
+const isLocalUrl = url => /localhost|127\.0\.0\.1/i.test(url || '')
+
+// Proveedores en la nube compatibles con la API OpenAI (/chat/completions).
+export const CLOUD_LLM_PROVIDERS = ['groq', 'openrouter', 'openai']
+
+const LLM_DEFAULTS = {
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+}
+
+const ollamaBaseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '')
+let llmProvider = (process.env.LLM_PROVIDER || (ON_RENDER ? 'groq' : 'ollama')).toLowerCase()
+
+// En Render no existe Ollama local: forzamos un proveedor en la nube.
+if (ON_RENDER && (isLocalUrl(ollamaBaseUrl) || !CLOUD_LLM_PROVIDERS.includes(llmProvider))) {
+  if (llmProvider !== 'groq') {
+    console.warn(`[NEURA-SOCIAL] "${llmProvider}" no está disponible en Render → usando Groq.`)
+  }
+  llmProvider = 'groq'
+}
+
+const llmDefaults = LLM_DEFAULTS[llmProvider] || {}
+
+export const llm = {
+  provider: llmProvider,
+  ollamaBaseUrl,
+  ollamaModel: process.env.OLLAMA_MODEL || 'llama3.1',
+  apiKey: process.env.LLM_API_KEY || '',
+  model: process.env.LLM_MODEL || llmDefaults.model || '',
+  baseUrl: (process.env.LLM_BASE_URL || llmDefaults.baseUrl || '').replace(/\/$/, ''),
+}
+
+export const imageProvider = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase()
+export const imageKeys = {
+  pollinations: process.env.POLLINATIONS_TOKEN || '',
+  together: process.env.TOGETHER_API_KEY || '',
+  replicate: process.env.REPLICATE_API_TOKEN || '',
+  huggingface: process.env.HUGGINGFACE_API_KEY || '',
+}
+
+export const storage = {
+  provider: (process.env.STORAGE_PROVIDER || 'dry-run').toLowerCase(),
+  supabase: {
+    url: process.env.SUPABASE_URL || '',
+    serviceKey: process.env.SUPABASE_SERVICE_KEY || '',
+    bucket: process.env.SUPABASE_BUCKET || 'reels',
+  },
+  cloudinary: {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+    apiKey: process.env.CLOUDINARY_API_KEY || '',
+    apiSecret: process.env.CLOUDINARY_API_SECRET || '',
+  },
+}
+
+export const instagram = {
+  accessToken: process.env.INSTAGRAM_ACCESS_TOKEN || '',
+  accountId: process.env.INSTAGRAM_ACCOUNT_ID || '',
+  graphVersion: process.env.IG_GRAPH_VERSION || 'v21.0',
+}
+
+export function ensureBaseDirs() {
+  for (const dir of [OUTPUT_DIR, DATA_DIR, MUSIC_DIR]) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+}
+
+export function projectDir(projectId) {
+  return path.join(OUTPUT_DIR, projectId)
+}
+
+export function projectImagesDir(projectId) {
+  return path.join(projectDir(projectId), 'images')
+}
+
+export function projectReelPath(projectId) {
+  return path.join(projectDir(projectId), 'reel_final.mp4')
+}

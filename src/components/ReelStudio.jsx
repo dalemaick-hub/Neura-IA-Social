@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Clapperboard, Sparkles, Play, RefreshCw, Check, X, Download,
+  Rocket, Bot, Power, History, Film, AlertTriangle, CircleDot,
+  Send, Wand2, Loader2
+} from 'lucide-react'
+import { reelsApi, subscribeReelProgress, STYLE_OPTIONS, STATUS_LABELS } from '../services/reelsApi'
+
+const STATUS_CLASS = {
+  GENERANDO: 'generando',
+  PENDIENTE_APROBACION: 'preparado',
+  LISTO_PARA_PUBLICAR: 'preparado',
+  PUBLICADO: 'publicado',
+  ERROR: 'error',
+}
+
+function formatDate(iso) {
+  if (!iso) return ''
+  try {
+    return new Date(iso).toLocaleString('es-ES', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+export function ReelStudio() {
+  const [topic, setTopic] = useState('')
+  const [style, setStyle] = useState('cinematografico')
+  const [generating, setGenerating] = useState(false)
+  const [current, setCurrent] = useState(null)
+  const [history, setHistory] = useState([])
+  const [progress, setProgress] = useState(null)
+  const [caption, setCaption] = useState('')
+  const [savingCaption, setSavingCaption] = useState(false)
+  const [publishing, setPublishing] = useState(false)
+  const [notice, setNotice] = useState(null)
+  const [autopilot, setAutopilot] = useState(null)
+  const [busyScene, setBusyScene] = useState(null)
+
+  const unsubRef = useRef(null)
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      setHistory(await reelsApi.list())
+    } catch (err) {
+      setNotice({ type: 'error', text: `No se pudo conectar al servidor: ${err.message}` })
+    }
+  }, [])
+
+  const loadProject = useCallback(async id => {
+    try {
+      const project = await reelsApi.get(id)
+      setCurrent(project)
+      setCaption(project.instagramCaption || '')
+      return project
+    } catch {
+      return null
+    }
+  }, [])
+
+  const stopStream = useCallback(() => {
+    if (unsubRef.current) {
+      unsubRef.current()
+      unsubRef.current = null
+    }
+  }, [])
+
+  const watchProject = useCallback(id => {
+    stopStream()
+    unsubRef.current = subscribeReelProgress(id, payload => {
+      setProgress(payload)
+      if (payload.status || payload.stage === 'done' || payload.stage === 'error') {
+        loadProject(id).then(refreshHistory)
+      }
+    })
+  }, [loadProject, refreshHistory, stopStream])
+
+  const refreshAutopilot = useCallback(async () => {
+    try {
+      setAutopilot(await reelsApi.autopilotState())
+    } catch {
+      setAutopilot(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    Promise.resolve().then(() => {
+      refreshHistory()
+      refreshAutopilot()
+    })
+    return stopStream
+  }, [refreshHistory, refreshAutopilot, stopStream])
+
+  // Refresco periódico mientras un Reel se está generando (respaldo del SSE).
+  useEffect(() => {
+    if (current?.status !== 'GENERANDO') return undefined
+    const timer = setInterval(() => {
+      loadProject(current.id).then(updated => {
+        if (updated && updated.status !== 'GENERANDO') refreshHistory()
+      })
+    }, 4000)
+    return () => clearInterval(timer)
+  }, [current?.id, current?.status, loadProject, refreshHistory])
+
+  // Autopiloto: refresco del historial cada 15s para ver los Reels que va creando.
+  useEffect(() => {
+    if (!autopilot?.enabled) return undefined
+    const timer = setInterval(() => { refreshHistory(); refreshAutopilot() }, 15000)
+    return () => clearInterval(timer)
+  }, [autopilot?.enabled, refreshHistory, refreshAutopilot])
+
+  async function handleGenerate(e) {
+    e.preventDefault()
+    if (!topic.trim() || generating) return
+    setGenerating(true)
+    setNotice(null)
+    setProgress({ stage: 'script', message: 'Iniciando generación…', progress: 2 })
+    try {
+      const project = await reelsApi.generate(topic.trim(), style)
+      setCurrent(project)
+      setCaption(project.instagramCaption || '')
+      setTopic('')
+      watchProject(project.id)
+      refreshHistory()
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+      setProgress(null)
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  async function handleSelectProject(id) {
+    setNotice(null)
+    setProgress(null)
+    const project = await loadProject(id)
+    if (project && project.status === 'GENERANDO') watchProject(id)
+    else stopStream()
+  }
+
+  async function handleRegenerate(image) {
+    const scene = (current.scenes || []).find(s => s.sceneNumber === image.sceneNumber)
+    const prompt = window.prompt(
+      `Nuevo prompt para la escena ${image.sceneNumber} (opcional)`,
+      scene?.imagePrompt || ''
+    )
+    if (prompt === null) return
+    setBusyScene(image.sceneNumber)
+    setNotice(null)
+    try {
+      await reelsApi.regenerateImage(current.id, image.sceneNumber, prompt)
+      watchProject(current.id)
+      loadProject(current.id)
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    } finally {
+      setBusyScene(null)
+    }
+  }
+
+  async function handleSaveCaption() {
+    if (!current) return
+    setSavingCaption(true)
+    try {
+      const updated = await reelsApi.updateCaption(current.id, caption)
+      setCurrent(updated)
+      setNotice({ type: 'ok', text: 'Copy guardado.' })
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    } finally {
+      setSavingCaption(false)
+    }
+  }
+
+  async function handleApprove() {
+    if (!current) return
+    setPublishing(true)
+    setNotice(null)
+    try {
+      await handleSaveCaptionSilent()
+      const updated = await reelsApi.approveAndPublish(current.id)
+      setCurrent(updated)
+      setNotice({ type: 'ok', text: updated.publishMessage || 'Proceso de publicación finalizado.' })
+      refreshHistory()
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  async function handleSaveCaptionSilent() {
+    try {
+      await reelsApi.updateCaption(current.id, caption)
+    } catch {
+      // Si falla el guardado silencioso, continuamos con la publicación.
+    }
+  }
+
+  async function handleDelete(id) {
+    if (!window.confirm('¿Eliminar este Reel del historial?')) return
+    try {
+      await reelsApi.remove(id)
+      if (current?.id === id) { setCurrent(null); stopStream(); setProgress(null) }
+      refreshHistory()
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  async function toggleAutopilot() {
+    try {
+      const next = autopilot?.enabled
+        ? await reelsApi.autopilotStop()
+        : await reelsApi.autopilotStart(autopilot?.intervalMinutes || 30, autopilot?.maxPending || 3)
+      setAutopilot(next)
+      refreshHistory()
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  async function handleAutopilotConfig(field, value) {
+    const intervalMinutes = field === 'intervalMinutes' ? Number(value) : (autopilot?.intervalMinutes || 30)
+    const maxPending = field === 'maxPending' ? Number(value) : (autopilot?.maxPending || 3)
+    try {
+      const next = autopilot?.enabled
+        ? await reelsApi.autopilotStart(intervalMinutes, maxPending)
+        : { ...(autopilot || {}), intervalMinutes, maxPending }
+      setAutopilot(next)
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  async function handleRunNow() {
+    try {
+      const result = await reelsApi.autopilotRunNow()
+      setNotice({
+        type: result.error ? 'error' : 'ok',
+        text: result.error
+          ? result.error
+          : result.skipped
+            ? result.reason
+            : `Autopiloto creó un Reel sobre «${result.topic}» (${result.style}).`,
+      })
+      refreshHistory()
+      refreshAutopilot()
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  const busy = current?.status === 'GENERANDO'
+  const canPublish = current && current.status !== 'GENERANDO' && current.status !== 'ERROR' && current.reelUrl
+
+  return (
+    <div className="reel-studio">
+      {notice && (
+        <div className={`ai-warning-box ${notice.type === 'error' ? '' : 'ok'}`}>
+          {notice.type === 'error' ? <AlertTriangle size={15} /> : <Check size={15} />}
+          <span>{notice.text}</span>
+          <button type="button" className="icon-action" onClick={() => setNotice(null)}><X size={13} /></button>
+        </div>
+      )}
+
+      {/* ---------- Panel Autopiloto IA ---------- */}
+      <AutopilotPanel
+        state={autopilot}
+        onToggle={toggleAutopilot}
+        onConfig={handleAutopilotConfig}
+        onRunNow={handleRunNow}
+        onRefresh={refreshAutopilot}
+      />
+
+      {/* ---------- Formulario de creación ---------- */}
+      <form className="reel-form panel" onSubmit={handleGenerate}>
+        <div className="reel-form-head">
+          <div className="reel-form-title">
+            <Wand2 size={18} />
+            <div>
+              <strong>Crear Reel con IA</strong>
+              <small>Escribe la idea, elige el estilo y la IA hace guion, imágenes y vídeo.</small>
+            </div>
+          </div>
+        </div>
+        <div className="form-row-flex">
+          <input
+            type="text"
+            className="post-input"
+            placeholder="Idea o tema del Reel (ej: confiar en el proceso)…"
+            value={topic}
+            onChange={e => setTopic(e.target.value)}
+            disabled={generating}
+          />
+          <select className="post-select" value={style} onChange={e => setStyle(e.target.value)} disabled={generating}>
+            {STYLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+          <button type="submit" className="primary-button" disabled={generating || !topic.trim()}>
+            {generating ? <Loader2 size={16} className="spin" /> : <Sparkles size={16} />}
+            {generating ? 'Generando…' : 'Generar Reel'}
+          </button>
+        </div>
+      </form>
+
+      {/* ---------- Indicador de progreso ---------- */}
+      {progress && (
+        <div className="reel-progress panel">
+          <div className="reel-progress-top">
+            <CircleDot size={14} className={busy ? 'spin' : ''} />
+            <span>{progress.message}</span>
+            <strong>{progress.progress ?? 0}%</strong>
+          </div>
+          <div className="reel-progress-bar">
+            <i style={{ width: `${progress.progress ?? 0}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* ---------- Panel de revisión ---------- */}
+      {current && (
+        <div className="reel-review">
+          <div className="reel-preview panel">
+            <div className="panel-heading">
+              <div><h3>{current.title || 'Reel sin título'}</h3><p>{current.topic} · {current.style}</p></div>
+              <span className={`status ${STATUS_CLASS[current.status] || ''}`}>{STATUS_LABELS[current.status] || current.status}</span>
+            </div>
+
+            <div className="reel-stage phone-frame">
+              {current.reelUrl && current.status !== 'GENERANDO' ? (
+                <video src={current.reelUrl} controls playsInline preload="metadata" key={current.reelUrl} />
+              ) : (
+                <div className="reel-stage-empty">
+                  <Film size={40} />
+                  <p>{busy ? 'Renderizando tu Reel…' : 'Aún no hay vídeo renderizado.'}</p>
+                </div>
+              )}
+            </div>
+
+            {current.error && <p className="reel-error"><AlertTriangle size={14} /> {current.error}</p>}
+
+            <div className="reel-actions">
+              <button type="button" className="publish-button" onClick={handleApprove} disabled={!canPublish || publishing}>
+                {publishing ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
+                {publishing ? 'Publicando…' : 'Aprobar y Enviar a Instagram'}
+              </button>
+              <a
+                className={`secondary-button download-link ${canPublish ? '' : 'disabled'}`}
+                href={current.reelUrl || '#'}
+                download={`reel-${current.id}.mp4`}
+                onClick={e => { if (!canPublish) e.preventDefault() }}
+              >
+                <Download size={15} /> Descargar MP4
+              </a>
+            </div>
+
+            {current.publishMessage && (
+              <p className="reel-publish-msg"><Rocket size={14} /> {current.publishMessage}</p>
+            )}
+          </div>
+
+          <div className="reel-side">
+            {/* Galería de escenas */}
+            <div className="panel reel-gallery">
+              <div className="panel-heading">
+                <div><h3>Escenas ({current.images?.length || 0})</h3><p>Regenera cualquier imagen si no te convence.</p></div>
+              </div>
+              <div className="scene-grid">
+                {(current.images || []).map(image => {
+                  const scene = (current.scenes || []).find(s => s.sceneNumber === image.sceneNumber)
+                  return (
+                    <div className="scene-card" key={image.sceneNumber}>
+                      <div className="scene-thumb">
+                        <img src={image.url} alt={`Escena ${image.sceneNumber}`} loading="lazy" />
+                        <span className="scene-number">{image.sceneNumber}</span>
+                        {image.source === 'local' && <span className="scene-tag" title="Fondo generado localmente">local</span>}
+                      </div>
+                      <p className="scene-sub">{scene?.subtitleText || ''}</p>
+                      <button
+                        type="button"
+                        className="scene-regen"
+                        onClick={() => handleRegenerate(image)}
+                        disabled={busyScene === image.sceneNumber || busy}
+                      >
+                        {busyScene === image.sceneNumber ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                        Regenerar escena
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Copy editable */}
+            <div className="panel reel-caption">
+              <div className="panel-heading">
+                <div><h3>Copy de Instagram</h3><p>Edita el texto antes de publicar.</p></div>
+              </div>
+              <textarea
+                className="post-textarea"
+                rows={7}
+                value={caption}
+                onChange={e => setCaption(e.target.value)}
+                placeholder="Descripción + hashtags…"
+              />
+              <button type="button" className="secondary-button" onClick={handleSaveCaption} disabled={savingCaption}>
+                {savingCaption ? <Loader2 size={14} className="spin" /> : <Check size={14} />} Guardar copy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- Historial ---------- */}
+      <div className="panel reel-history">
+        <div className="panel-heading">
+          <div><h3><History size={15} /> Historial de Reels ({history.length})</h3><p>Todos los Reels generados, manuales o por el autopiloto.</p></div>
+          <button type="button" className="icon-action" title="Refrescar" onClick={refreshHistory}><RefreshCw size={15} /></button>
+        </div>
+        {history.length === 0 ? (
+          <div className="empty-panel">
+            <Clapperboard size={38} />
+            <h3>Tu primer Reel automático está a un clic</h3>
+            <p>Escribe una idea arriba o activa el Autopiloto IA para que empiece a crear Reels solo.</p>
+          </div>
+        ) : (
+          history.map(item => (
+            <div className={`post-row reel-history-row ${current?.id === item.id ? 'active' : ''}`} key={item.id}>
+              <div className={`post-thumb ${item.source === 'autopilot' ? 'blue' : 'purple'}`}>
+                {item.source === 'autopilot' ? <Bot size={18} /> : <Clapperboard size={18} />}
+              </div>
+              <div className="post-info">
+                <strong>{item.title || item.topic}</strong>
+                <small>{item.topic} · {item.style} · {formatDate(item.createdAt)}</small>
+              </div>
+              <span className={`status ${STATUS_CLASS[item.status] || ''}`}>{STATUS_LABELS[item.status] || item.status}</span>
+              <div className="row-actions">
+                <button type="button" className="copy-ig-btn" onClick={() => handleSelectProject(item.id)}>
+                  <Play size={12} /> Abrir
+                </button>
+                <button type="button" className="icon-action danger" title="Eliminar" onClick={() => handleDelete(item.id)}>
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+function AutopilotPanel({ state, onToggle, onConfig, onRunNow, onRefresh }) {
+  const enabled = Boolean(state?.enabled)
+  return (
+    <div className={`panel autopilot-panel ${enabled ? 'on' : ''}`}>
+      <div className="autopilot-head">
+        <div className="autopilot-identity">
+          <div className={`autopilot-orb ${enabled ? 'pulse' : ''}`}><Bot size={20} /></div>
+          <div>
+            <strong>Autopiloto IA</strong>
+            <small>
+              {enabled
+                ? `Activo · crea un Reel cada ${state?.intervalMinutes || 30} min · ${state?.generatedCount || 0} generados`
+                : 'Apagado · la IA propone temas y crea Reels por su cuenta'}
+            </small>
+          </div>
+        </div>
+        <button type="button" className={`autopilot-toggle ${enabled ? 'on' : ''}`} onClick={onToggle}>
+          <Power size={15} /> {enabled ? 'Desactivar' : 'Activar'}
+        </button>
+      </div>
+
+      <div className="autopilot-controls">
+        <label className="field-group">
+          <span>Intervalo (min)</span>
+          <input
+            type="number"
+            min={5}
+            max={1440}
+            className="post-input"
+            value={state?.intervalMinutes || 30}
+            onChange={e => onConfig('intervalMinutes', e.target.value)}
+          />
+        </label>
+        <label className="field-group">
+          <span>Máx. Reels pendientes</span>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            className="post-input"
+            value={state?.maxPending || 3}
+            onChange={e => onConfig('maxPending', e.target.value)}
+          />
+        </label>
+        <button type="button" className="secondary-button" onClick={onRunNow}>
+          <Sparkles size={14} /> Generar ahora
+        </button>
+        <button type="button" className="icon-action" title="Refrescar estado" onClick={onRefresh}>
+          <RefreshCw size={14} />
+        </button>
+      </div>
+
+      {state?.lastError && <p className="reel-error"><AlertTriangle size={13} /> {state.lastError}</p>}
+    </div>
+  )
+}

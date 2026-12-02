@@ -1,0 +1,63 @@
+# Render Blueprint · Backend del motor de Reels (Express + FFmpeg)
+# Plan GRATIS (sin disco persistente). El MP4 se guarda en Supabase/Cloudinary
+# para tener una URL pública estable, porque el disco de Render Free es efímero.
+#
+# Cómo desplegar: Render → New → Blueprint → selecciona el repo
+# → Root Directory = NEURA-SOCIAL → Apply.
+services:
+  - type: web
+    name: neura-social-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      # === 1) Ponlo DESPUÉS de crear el servicio (tu URL de Render) ===
+      - key: PUBLIC_BASE_URL
+        sync: false
+      # === 2) Dominio de tu web en Vercel (o "*") ===
+      - key: CORS_ORIGIN
+        sync: false
+      # Rutas temporales (el disco del plan Free es efímero: se borra al reiniciar).
+      - key: OUTPUT_DIR
+        value: /tmp/neura/output
+      - key: DATA_DIR
+        value: /tmp/neura/data
+      # === 3) LLM: en la nube usa Groq (en Render no hay Ollama) ===
+      - key: LLM_PROVIDER
+        value: groq
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      # === 4) Imágenes 9:16 (token opcional para quitar el límite) ===
+      - key: IMAGE_PROVIDER
+        value: pollinations
+      - key: POLLINATIONS_TOKEN
+        sync: false
+      # === 5) Almacenamiento del MP4 (IMPORTANTE para que IG pueda descargarlo) ===
+      # Usa supabase (bucket público) o cloudinary. NO uses dry-run en la nube.
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: reels
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      # === 6) Instagram (sin token trabaja en modo Dry Run) ===
+      - key: INSTAGRAM_ACCESS_TOKEN
+        sync: false
+      - key: INSTAGRAM_ACCOUNT_ID
+        sync: false
+      - key: IG_GRAPH_VERSION
+        value: v21.0
