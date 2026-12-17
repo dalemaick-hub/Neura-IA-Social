@@ -25,14 +25,22 @@ function resolveFont() {
   return 'Sans'
 }
 
-// Dentro de comillas simples ffmpeg trata el contenido como literal.
-// Sustituimos apóstrofes y colapsamos saltos de línea para no romper el grafo.
+// El subtítulo va a un archivo y drawtext lo lee con textfile=, así los
+// caracteres ':', '%' o '\\' del texto (típicos en texto de LLM) no se
+// interpretan como separadores del filtro y no cortan el subtítulo.
 function sanitizeSubtitle(text) {
   return String(text || '')
-    .replace(/["'`]/g, '’')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+// Escapa una ruta para usarla dentro de un filtro de ffmpeg.
+function escapeFilterPath(filePath) {
+  return String(filePath)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
 }
 
 function wrapSubtitle(text, maxChars = 24, maxLines = 2) {
@@ -51,7 +59,7 @@ function wrapSubtitle(text, maxChars = 24, maxLines = 2) {
   return lines.slice(0, maxLines)
 }
 
-function drawtextFilters(lines, font) {
+function drawtextFilters(lines, font, projectId, sceneNumber) {
   const blocking = [
     'expansion=none',
     'fontcolor=white',
@@ -68,7 +76,9 @@ function drawtextFilters(lines, font) {
 
   return lines.map((line, index) => {
     const y = (yStart + index * step).toFixed(2)
-    return `drawtext=fontfile='${font}':text='${line}':${blocking}:y=h*${y}`
+    const textPath = path.join(projectDir(projectId), `subtitle_${sceneNumber}_${index}.txt`)
+    fs.writeFileSync(textPath, line, 'utf8')
+    return `drawtext=fontfile='${escapeFilterPath(font)}':textfile='${escapeFilterPath(textPath)}':${blocking}:y=h*${y}`
   })
 }
 
@@ -95,7 +105,7 @@ function renderScene({ projectId, scene, font }) {
     `scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase`,
     `crop=${WIDTH * 2}:${HEIGHT * 2}`,
     `zoompan=z='min(zoom+${step},1.15)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${WIDTH}x${HEIGHT}:fps=${FPS}`,
-    ...drawtextFilters(lines, font),
+    ...drawtextFilters(lines, font, projectId, scene.sceneNumber),
   ].join(',')
 
   const segmentPath = path.join(projectDir(projectId), `segment_${scene.sceneNumber}.mp4`)
@@ -190,10 +200,25 @@ export async function renderReel({ projectId, scenes, onProgress }) {
   const totalDuration = scenes.reduce((sum, s) => sum + Number(s.durationSeconds || 0), 0)
   emit(onProgress, { stage: 'render', message: 'Añadiendo pista de audio…', progress: 95 })
 
-  const outputPath = await muxAudio({ projectId, joinedPath, totalDuration })
-  emit(onProgress, { stage: 'render', message: 'Reel listo.', progress: 100 })
-
-  return { outputPath, durationSeconds: totalDuration }
+  try {
+    const outputPath = await muxAudio({ projectId, joinedPath, totalDuration })
+    emit(onProgress, { stage: 'render', message: 'Reel listo.', progress: 100 })
+    return { outputPath, durationSeconds: totalDuration }
+  } finally {
+    // Limpieza de temporales: segmentos, joined, lista y subtítulos.
+    const dir = projectDir(projectId)
+    const temporaries = [
+      ...segmentPaths,
+      joinedPath,
+      path.join(dir, 'segments.txt'),
+      ...fs.readdirSync(dir)
+        .filter(name => /^subtitle_\d+_\d+\.txt$/.test(name))
+        .map(name => path.join(dir, name)),
+    ]
+    for (const file of temporaries) {
+      try { fs.rmSync(file, { force: true }) } catch { /* ya no existe */ }
+    }
+  }
 }
 
 function emit(callback, payload) {

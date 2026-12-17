@@ -39,7 +39,13 @@ Copia `.env.example` a `.env` y completa las variables según tu entorno. Lo ese
 ```bash
 PORT=3001
 PUBLIC_BASE_URL=http://localhost:3001
-CORS_ORIGIN=*
+# Secreto de la API: si está definido, /api exige Authorization: Bearer
+# <API_SECRET> (salvo /api/health). Sin definir: modo local sin auth.
+# En producción defínelo y pon el mismo valor en VITE_API_SECRET (Vercel).
+API_SECRET=
+# Orígenes CORS permitidos, separados por comas. Vacío = solo locales.
+# En producción pon tu dominio de Vercel, ej. https://tu-app.vercel.app
+CORS_ORIGIN=
 
 # LLM (guion y copy)
 LLM_PROVIDER=ollama
@@ -68,7 +74,15 @@ IG_GRAPH_VERSION=v21.0
 
 # Frontend en producción (Vercel). Vacío en local.
 VITE_API_BASE_URL=
+VITE_API_SECRET=   # mismo valor que API_SECRET del servidor
 ```
+
+> **Seguridad:** no despliegues el backend público con el token de Instagram
+> sin definir `API_SECRET` y cerrar `CORS_ORIGIN` a tu dominio de Vercel.
+> `VITE_API_SECRET` queda visible en el bundle del navegador, así que rota
+> el secreto si se filtra. Las generaciones se procesan de una en una
+> (cola FIFO, estado `ENCOLADO`) y solo se puede publicar un Reel en
+> estado `PENDIENTE_APROBACION`, para evitar duplicados.
 
 `dry-run` permite probar todo el flujo sin claves reales: el sistema marca el Reel como `LISTO_PARA_PUBLICAR (Falta Token IG)`.
 
@@ -103,13 +117,17 @@ Abre la vista **Reels** para crear un Reel: escribe una idea, elige el estilo (c
 - `POST /api/reels/:id/approve-and-publish`
 - `DELETE /api/reels/:id`
 - Autopiloto: `GET /api/autopilot`, `POST /api/autopilot/start|stop|run-now`
-- Salud: `GET /api/health`
+- `POST /api/openrouter` `{ model, messages }` (proxy con la clave en el servidor)
+- Salud: `GET /api/health` (única ruta sin autenticación)
+
+Todas las rutas `/api` salvo `/api/health` exigen
+`Authorization: Bearer <API_SECRET>` cuando `API_SECRET` está definida.
 
 ## Despliegue
 Arquitectura recomendada: **frontend en Vercel** + **backend en Render**.
 
-- **Vercel (frontend):** importa el repo con *Root Directory* = `NEURA-SOCIAL` y define `VITE_API_BASE_URL` con la URL del backend.
-- **Render (backend):** crea el servicio desde [render.yaml](render.yaml). En el plan gratuito el disco es efímero, por eso el MP4 debe guardarse en Supabase/Cloudinary. En Render no hay Ollama, así que el proveedor LLM cambia automáticamente a OpenRouter.
+- **Vercel (frontend):** importa el repo y define `VITE_API_BASE_URL` con la URL del backend y `VITE_API_SECRET` con el mismo valor que `API_SECRET` de Render. Vuelve a desplegar tras cambiar variables `VITE_*` (se incrustan en el build).
+- **Render (backend):** crea el servicio desde [render.yaml](render.yaml) y define `API_SECRET` (valor largo y aleatorio), `CORS_ORIGIN=https://tu-app.vercel.app`, `PUBLIC_BASE_URL` con la URL pública de Render, además de las claves de LLM/almacenamiento/Instagram. En el plan gratuito el disco es efímero, por eso el MP4 debe guardarse en Supabase/Cloudinary. En Render no hay Ollama, así que usa un LLM en la nube (Groq u OpenRouter).
 
 ## Estructura del proyecto
 ```text

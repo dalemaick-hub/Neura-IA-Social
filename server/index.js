@@ -1,7 +1,8 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import express from 'express'
-import { PORT, OUTPUT_DIR, DIST_DIR, CORS_ORIGIN, ON_RENDER, CLOUD_LLM_PROVIDERS, storage, llm, ensureBaseDirs } from './config.js'
+import { timingSafeEqual } from 'node:crypto'
+import { PORT, OUTPUT_DIR, DIST_DIR, API_SECRET, isCorsOriginAllowed, ON_RENDER, CLOUD_LLM_PROVIDERS, storage, llm, ensureBaseDirs } from './config.js'
 import { getAutopilotState } from './services/autopilot.js'
 import { reelsRouter } from './routes/reels.js'
 
@@ -10,14 +11,35 @@ ensureBaseDirs()
 const app = express()
 app.use(express.json({ limit: '2mb' }))
 
-// CORS: permite que el frontend desplegado (Vercel) llame a esta API (Render).
+// CORS: solo orígenes permitidos (locales por defecto; en producción,
+// el dominio de Vercel vía CORS_ORIGIN). Se refleja el Origin si está permitido.
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', CORS_ORIGIN)
+  const origin = req.headers.origin
+  if (origin && isCorsOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
   if (req.method === 'OPTIONS') return res.sendStatus(204)
   return next()
 })
+
+// Autenticación: si API_SECRET está definida, toda la API (salvo health)
+// exige Authorization: Bearer <API_SECRET>. Sin API_SECRET: modo local.
+function requireApiSecret(req, res, next) {
+  if (!API_SECRET) return next()
+  if (req.url === '/health' || req.url.startsWith('/health?')) return next()
+  const header = req.headers.authorization || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+  const expected = Buffer.from(API_SECRET)
+  const provided = Buffer.from(token)
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    return res.status(401).json({ error: 'No autorizado: falta o no coincide el secreto de la API' })
+  }
+  return next()
+}
+app.use('/api', requireApiSecret)
 
 // Archivos multimedia generados (imágenes y MP4) con acceso público.
 app.use('/output', express.static(OUTPUT_DIR, { maxAge: '1h' }))
@@ -41,6 +63,9 @@ const HOST = '0.0.0.0'
 
 app.listen(PORT, HOST, () => {
   console.log(`[NEURA-SOCIAL] Motor de Reels escuchando en http://${HOST}:${PORT}`)
+  if (!API_SECRET) {
+    console.warn('[NEURA-SOCIAL] AVISO: API_SECRET no definida → API SIN autenticación (solo para local). Defínela antes de desplegar con el token de Instagram.')
+  }
   if (ON_RENDER) {
     console.log(`[NEURA-SOCIAL] Entorno Render detectado · LLM=${llm.provider} · Storage=${storage.provider}`)
     if (!CLOUD_LLM_PROVIDERS.includes(llm.provider)) {

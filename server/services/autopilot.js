@@ -64,7 +64,7 @@ export function configureAutopilot({ intervalMinutes, maxPending }) {
 export async function runAutopilotTick() {
   state.lastRunAt = new Date().toISOString()
   const history = listProjects()
-  const pending = history.filter(p => p.status === 'PENDIENTE_APROBACION' || p.status === 'GENERANDO')
+  const pending = history.filter(p => ['PENDIENTE_APROBACION', 'GENERANDO', 'ENCOLADO'].includes(p.status))
 
   if (pending.length >= state.maxPending) {
     state.lastError = null

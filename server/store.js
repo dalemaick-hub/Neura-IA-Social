@@ -14,7 +14,11 @@ function readAll() {
 
 function writeAll(items) {
   ensureBaseDirs()
-  fs.writeFileSync(POSTS_DB, JSON.stringify(items, null, 2), 'utf8')
+  // Escritura atómica: temporal + rename, para no corromper posts.json
+  // si el proceso muere a mitad de escritura.
+  const tmpPath = `${POSTS_DB}.tmp-${process.pid}`
+  fs.writeFileSync(tmpPath, JSON.stringify(items, null, 2), 'utf8')
+  fs.renameSync(tmpPath, POSTS_DB)
 }
 
 export function listProjects() {
@@ -44,6 +48,9 @@ export function updateProject(id, patch) {
 }
 
 export function deleteProject(id) {
-  const items = readAll().filter(p => p.id !== id)
-  writeAll(items)
+  const items = readAll()
+  const remaining = items.filter(p => p.id !== id)
+  if (remaining.length === items.length) return false
+  writeAll(remaining)
+  return true
 }

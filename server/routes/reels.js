@@ -1,4 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import express from 'express'
+import { OUTPUT_DIR, OPENROUTER_API_KEY, projectDir } from '../config.js'
 import { listProjects, getProject, updateProject, deleteProject } from '../store.js'
 import { subscribeProgress } from '../progress.js'
 import { startGeneration, startRegeneration, approveReel } from '../pipeline.js'
@@ -84,8 +87,65 @@ reelsRouter.post('/reels/:id/approve-and-publish', async (req, res) => {
 })
 
 reelsRouter.delete('/reels/:id', (req, res) => {
-  deleteProject(req.params.id)
+  const existed = deleteProject(req.params.id)
+  if (!existed) return res.status(404).json({ error: 'Proyecto no encontrado' })
+  // Borra también los archivos del proyecto (imágenes y MP4), con
+  // protección contra path traversal: la ruta debe quedar dentro de OUTPUT_DIR.
+  const dir = path.resolve(projectDir(req.params.id))
+  if (dir.startsWith(path.resolve(OUTPUT_DIR) + path.sep)) {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
   res.json({ ok: true })
+})
+
+// ---------- Proxy OpenRouter (panel IA del frontend) ----------
+// La clave vive solo en el servidor (OPENROUTER_API_KEY, o LLM_API_KEY si
+// LLM_PROVIDER=openrouter). Protegido por API_SECRET como el resto de /api.
+reelsRouter.post('/openrouter', async (req, res) => {
+  if (!OPENROUTER_API_KEY) {
+    return res.status(503).json({
+      error: 'OpenRouter no configurado en el servidor: define OPENROUTER_API_KEY',
+    })
+  }
+  const { model, messages } = req.body || {}
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ error: 'Faltan los mensajes (messages) para OpenRouter' })
+  }
+  const totalChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0)
+  if (totalChars > 20000) {
+    return res.status(400).json({ error: 'El prompt es demasiado largo (máx. 20000 caracteres)' })
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 120000)
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: String(model || 'openrouter/free').slice(0, 120),
+        messages: messages.map(m => ({
+          role: m?.role === 'system' ? 'system' : 'user',
+          content: String(m?.content || ''),
+        })),
+        max_tokens: 2000,
+      }),
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok) {
+      return res.status(502).json({
+        error: data?.error?.message || `OpenRouter respondió ${response.status}`,
+      })
+    }
+    return res.json(data)
+  } catch (err) {
+    return res.status(502).json({ error: `No se pudo contactar OpenRouter: ${err.message}` })
+  } finally {
+    clearTimeout(timer)
+  }
 })
 
 // ---------- Autopiloto IA autoalimentado ----------

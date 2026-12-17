@@ -11,6 +11,41 @@ function reelUrlFor(id) {
   return `${PUBLIC_BASE_URL}/output/${id}/reel_final.mp4`
 }
 
+// Cola FIFO: máximo 1 generación/render a la vez. Renderizar varios
+// FFmpeg en paralelo tumba el servicio (sobre todo en Render free).
+const generationQueue = []
+let generationRunning = false
+
+function enqueueGeneration(job, projectId) {
+  generationQueue.push({ job, projectId })
+  const position = generationQueue.length // 1 = siguiente en ejecutarse
+  if (generationRunning || position > 1) {
+    updateProject(projectId, { status: 'ENCOLADO' })
+    publishProgress(projectId, {
+      stage: 'queued',
+      message: `En cola de generación (posición ${position})…`,
+      progress: 1,
+      status: 'ENCOLADO',
+    })
+  }
+  pumpQueue()
+}
+
+async function pumpQueue() {
+  if (generationRunning) return
+  const next = generationQueue.shift()
+  if (!next) return
+  generationRunning = true
+  try {
+    await next.job()
+  } catch {
+    // runGeneration/runRegeneration ya registran el error en el proyecto.
+  } finally {
+    generationRunning = false
+    pumpQueue()
+  }
+}
+
 export function createProjectShell({ topic, style, source = 'manual' }) {
   const now = new Date().toISOString()
   const project = {
@@ -18,7 +53,9 @@ export function createProjectShell({ topic, style, source = 'manual' }) {
     topic,
     style,
     source,
-    status: 'GENERANDO',
+    status: 'ENCOLADO',
+    generatedBy: null,
+    llmError: null,
     title: '',
     hook: '',
     scenes: [],
@@ -44,6 +81,7 @@ export function createProjectShell({ topic, style, source = 'manual' }) {
 export async function runGeneration(project) {
   const id = project.id
   try {
+    updateProject(id, { status: 'GENERANDO', error: null })
     publishProgress(id, { stage: 'script', message: '1/3 · Creando guion y copy…', progress: 5 })
     const script = await generateScript({ topic: project.topic, style: project.style })
     updateProject(id, {
@@ -52,7 +90,15 @@ export async function runGeneration(project) {
       scenes: script.scenes,
       instagramCaption: script.instagramCaption,
       generatedBy: script.generatedBy,
+      llmError: script.llmError || null,
     })
+    if (script.generatedBy === 'fallback') {
+      publishProgress(id, {
+        stage: 'script',
+        message: 'Aviso: el LLM falló y el guion salió de la plantilla de respaldo.',
+        progress: 15,
+      })
+    }
 
     publishProgress(id, { stage: 'images', message: '2/3 · Generando imágenes 9:16…', progress: 30 })
     const images = await generateImagesForScenes({
@@ -97,8 +143,8 @@ export async function runGeneration(project) {
 
 export function startGeneration({ topic, style, source = 'manual' }) {
   const project = createProjectShell({ topic, style, source })
-  runGeneration(project)
-  return project
+  enqueueGeneration(() => runGeneration(project), project.id)
+  return getProject(project.id) || project
 }
 
 async function runRegeneration({ project, sceneNumber, customPrompt }) {
@@ -143,15 +189,30 @@ export function startRegeneration({ id, sceneNumber, customPrompt }) {
   if (!scene) throw new Error('La escena indicada no existe en este Reel')
   // Si el usuario no escribe un prompt nuevo, reutilizamos el de la escena original.
   const prompt = String(customPrompt || '').trim() || scene.imagePrompt
-  runRegeneration({ project, sceneNumber: Number(sceneNumber), customPrompt: prompt })
-  return updateProject(id, { status: 'GENERANDO', error: null })
+  enqueueGeneration(
+    () => runRegeneration({ project: getProject(id) || project, sceneNumber: Number(sceneNumber), customPrompt: prompt }),
+    id
+  )
+  return getProject(id)
 }
+
+const publishingIds = new Set()
 
 export async function approveReel(id) {
   const project = getProject(id)
   if (!project) throw new Error('Proyecto no encontrado')
+  if (publishingIds.has(id) || project.status === 'PUBLICANDO') {
+    throw new Error('Este Reel ya se está publicando')
+  }
+  if (project.status !== 'PENDIENTE_APROBACION') {
+    throw new Error(
+      `Solo se puede publicar un Reel pendiente de aprobación (estado actual: ${project.status})`
+    )
+  }
   if (!project.reelPath) throw new Error('El Reel todavía no está renderizado')
 
+  publishingIds.add(id)
+  updateProject(id, { status: 'PUBLICANDO', error: null })
   publishProgress(id, { stage: 'publish', message: 'Subiendo y publicando en Instagram…', progress: 50 })
   try {
     const result = await approveAndPublish({ project })
@@ -171,5 +232,7 @@ export async function approveReel(id) {
     updateProject(id, { status: 'ERROR', error: err.message })
     publishProgress(id, { stage: 'error', message: `Error al publicar: ${err.message}`, progress: 100, status: 'ERROR' })
     throw err
+  } finally {
+    publishingIds.delete(id)
   }
 }

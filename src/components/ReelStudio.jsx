@@ -7,7 +7,9 @@ import {
 import { reelsApi, subscribeReelProgress, STYLE_OPTIONS, STATUS_LABELS } from '../services/reelsApi'
 
 const STATUS_CLASS = {
+  ENCOLADO: 'generando',
   GENERANDO: 'generando',
+  PUBLICANDO: 'generando',
   PENDIENTE_APROBACION: 'preparado',
   LISTO_PARA_PUBLICAR: 'preparado',
   PUBLICADO: 'publicado',
@@ -93,10 +95,10 @@ export function ReelStudio() {
 
   // Refresco periódico mientras un Reel se está generando (respaldo del SSE).
   useEffect(() => {
-    if (current?.status !== 'GENERANDO') return undefined
+    if (!['GENERANDO', 'ENCOLADO'].includes(current?.status)) return undefined
     const timer = setInterval(() => {
       loadProject(current.id).then(updated => {
-        if (updated && updated.status !== 'GENERANDO') refreshHistory()
+        if (updated && !['GENERANDO', 'ENCOLADO'].includes(updated.status)) refreshHistory()
       })
     }, 4000)
     return () => clearInterval(timer)
@@ -134,7 +136,7 @@ export function ReelStudio() {
     setNotice(null)
     setProgress(null)
     const project = await loadProject(id)
-    if (project && project.status === 'GENERANDO') watchProject(id)
+    if (project && ['GENERANDO', 'ENCOLADO'].includes(project.status)) watchProject(id)
     else stopStream()
   }
 
@@ -251,8 +253,11 @@ export function ReelStudio() {
     }
   }
 
-  const busy = current?.status === 'GENERANDO'
-  const canPublish = current && current.status !== 'GENERANDO' && current.status !== 'ERROR' && current.reelUrl
+  const busy = ['GENERANDO', 'ENCOLADO', 'PUBLICANDO'].includes(current?.status)
+  // Solo se publica desde PENDIENTE_APROBACION (el backend también lo exige,
+  // para que un Reel ya publicado o en curso no se duplique).
+  const canPublish = current && current.status === 'PENDIENTE_APROBACION' && current.reelUrl
+  const canDownload = current && current.reelUrl && !busy
 
   return (
     <div className="reel-studio">
@@ -339,16 +344,24 @@ export function ReelStudio() {
 
             {current.error && <p className="reel-error"><AlertTriangle size={14} /> {current.error}</p>}
 
+            {current.generatedBy === 'fallback' && (
+              <p className="reel-error">
+                <AlertTriangle size={14} /> Aviso: el LLM falló
+                {current.llmError ? ` (${current.llmError})` : ''} y este guion salió de la
+                plantilla de respaldo, no de la IA. Revisa el copy antes de publicar.
+              </p>
+            )}
+
             <div className="reel-actions">
               <button type="button" className="publish-button" onClick={handleApprove} disabled={!canPublish || publishing}>
                 {publishing ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
                 {publishing ? 'Publicando…' : 'Aprobar y Enviar a Instagram'}
               </button>
               <a
-                className={`secondary-button download-link ${canPublish ? '' : 'disabled'}`}
+                className={`secondary-button download-link ${canDownload ? '' : 'disabled'}`}
                 href={current.reelUrl || '#'}
                 download={`reel-${current.id}.mp4`}
-                onClick={e => { if (!canPublish) e.preventDefault() }}
+                onClick={e => { if (!canDownload) e.preventDefault() }}
               >
                 <Download size={15} /> Descargar MP4
               </a>

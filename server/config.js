@@ -28,8 +28,34 @@ export const DIST_DIR = path.join(ROOT_DIR, 'dist')
 
 export const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '')
 
-// Origen permitido para el frontend desplegado (Vercel). '*' refleja cualquiera.
-export const CORS_ORIGIN = process.env.CORS_ORIGIN || '*'
+// Secreto compartido de la API. Si está definido, todas las rutas /api
+// (salvo /api/health) exigen el header Authorization: Bearer <API_SECRET>.
+// Si no está definido se trabaja en modo local sin autenticación (con aviso).
+export const API_SECRET = process.env.API_SECRET || ''
+
+// Orígenes permitidos por CORS, separados por comas (ej. el dominio de Vercel).
+// Por defecto solo orígenes locales. '*' permite cualquiera (no recomendado
+// en producción: cualquiera podría llamar a la API desde su navegador).
+export const CORS_ORIGINS = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/$/, ''))
+  .filter(Boolean)
+
+export function isCorsOriginAllowed(origin) {
+  if (!origin) return true // curl / mismo origen / apps sin Origin
+  if (CORS_ORIGINS.includes('*')) return true
+  if (CORS_ORIGINS.includes(origin.replace(/\/$/, ''))) return true
+  if (CORS_ORIGINS.length === 0) {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+  }
+  return false
+}
+
+// Clave para el proxy /api/openrouter (panel IA del frontend).
+// Si el LLM principal ya es OpenRouter, reutiliza LLM_API_KEY.
+export const OPENROUTER_API_KEY =
+  process.env.OPENROUTER_API_KEY ||
+  ((process.env.LLM_PROVIDER || '').toLowerCase() === 'openrouter' ? process.env.LLM_API_KEY || '' : '')
 
 const isLocalUrl = url => /localhost|127\.0\.0\.1/i.test(url || '')
 

@@ -1,5 +1,8 @@
-﻿const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
-const OPENROUTER_PROXY_URL = import.meta.env.VITE_OPENROUTER_PROXY_URL || '/api/openrouter'
+import { API_BASE, authHeaders } from './apiAuth'
+
+const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
+
+const OPENROUTER_PROXY_URL = import.meta.env.VITE_OPENROUTER_PROXY_URL || `${API_BASE}/openrouter`
 
 export const OPENROUTER_DEFAULT_MODELS = [
   'openrouter/free',
@@ -45,7 +48,7 @@ export async function generateWithOllama({ model, prompt, signal }) {
 export async function generateWithOpenRouter({ model, prompt, signal }) {
   const response = await fetch(OPENROUTER_PROXY_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       model: model || OPENROUTER_DEFAULT_MODELS[0],
       messages: [{ role: 'user', content: prompt }],

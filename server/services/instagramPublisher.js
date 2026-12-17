@@ -80,8 +80,11 @@ async function graphPost(endpoint, params) {
 }
 
 async function graphGet(endpoint, fields) {
-  const url = `${GRAPH_BASE}/${endpoint}?fields=${fields}&access_token=${encodeURIComponent(instagram.accessToken)}`
-  const response = await fetch(url)
+  // Token en el header, no en la query string (evita que quede en logs).
+  const url = `${GRAPH_BASE}/${endpoint}?fields=${fields}`
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${instagram.accessToken}` },
+  })
   const data = await response.json()
   if (!response.ok || data.error) {
     throw new Error(data?.error?.message || `Graph API ${response.status}`)
@@ -140,6 +143,16 @@ export async function approveAndPublish({ project }) {
   await waitForProcessing(creationId)
   const published = await publishContainer(creationId)
 
+  // El ID numérico NO es el shortcode de la URL: el permalink real
+  // se pide a la Graph API. Si falla, queda null (nunca una URL inventada).
+  let permalink
+  try {
+    const media = await graphGet(published.id, 'permalink')
+    permalink = media.permalink || null
+  } catch {
+    permalink = null // se publica igual; solo falta el enlace
+  }
+
   return {
     mode: 'live',
     status: 'PUBLICADO',
@@ -147,6 +160,6 @@ export async function approveAndPublish({ project }) {
     publicUrl: upload.url,
     storageProvider: upload.provider,
     instagramId: published.id,
-    permalink: `https://www.instagram.com/reel/${published.id}`,
+    permalink,
   }
 }
