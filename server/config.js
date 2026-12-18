@@ -81,22 +81,43 @@ if (ON_RENDER && (isLocalUrl(ollamaBaseUrl) || !CLOUD_LLM_PROVIDERS.includes(llm
 
 const llmDefaults = LLM_DEFAULTS[llmProvider] || {}
 
+const providerKeys = {
+  groq: process.env.GROQ_API_KEY || (llmProvider === 'groq' ? process.env.LLM_API_KEY || '' : ''),
+  openrouter: OPENROUTER_API_KEY,
+  openai: process.env.OPENAI_API_KEY || (llmProvider === 'openai' ? process.env.LLM_API_KEY || '' : ''),
+}
+
 export const llm = {
   provider: llmProvider,
   ollamaBaseUrl,
   ollamaModel: process.env.OLLAMA_MODEL || 'llama3.1',
-  apiKey: process.env.LLM_API_KEY || '',
+  apiKey: process.env.LLM_API_KEY || providerKeys[llmProvider] || '',
   model: process.env.LLM_MODEL || llmDefaults.model || '',
   baseUrl: (process.env.LLM_BASE_URL || llmDefaults.baseUrl || '').replace(/\/$/, ''),
+  // Claves por proveedor para la cadena de respaldo del panel. Solo servidor.
+  keys: providerKeys,
+  models: {
+    groq: process.env.GROQ_MODEL || (llmProvider === 'groq' ? process.env.LLM_MODEL : '') || LLM_DEFAULTS.groq.model,
+    openrouter: process.env.OPENROUTER_MODEL || (llmProvider === 'openrouter' ? process.env.LLM_MODEL : '') || LLM_DEFAULTS.openrouter.model,
+    openai: process.env.OPENAI_MODEL || (llmProvider === 'openai' ? process.env.LLM_MODEL : '') || LLM_DEFAULTS.openai.model,
+  },
+  baseUrls: {
+    groq: LLM_DEFAULTS.groq.baseUrl,
+    openrouter: LLM_DEFAULTS.openrouter.baseUrl,
+    openai: LLM_DEFAULTS.openai.baseUrl,
+  },
 }
 
 export const imageProvider = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase()
 export const imageKeys = {
   pollinations: process.env.POLLINATIONS_TOKEN || '',
+  openai: process.env.OPENAI_API_KEY || '',
   together: process.env.TOGETHER_API_KEY || '',
   replicate: process.env.REPLICATE_API_TOKEN || '',
   huggingface: process.env.HUGGINGFACE_API_KEY || '',
 }
+export const openAiImageModel = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
+export const pollinationsModel = process.env.POLLINATIONS_MODEL || ''
 
 export const storage = {
   provider: (process.env.STORAGE_PROVIDER || 'dry-run').toLowerCase(),

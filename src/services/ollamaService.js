@@ -1,4 +1,5 @@
 import { API_BASE, authHeaders } from './apiAuth'
+import { generateStudioText } from './studioService'
 
 const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
 
@@ -68,11 +69,21 @@ export async function generateWithOpenRouter({ model, prompt, signal }) {
   return String(content).trim()
 }
 
-export async function generateTextWithProvider({ provider, model, prompt, signal }) {
-  if (provider === 'openrouter') {
-    return generateWithOpenRouter({ model, prompt, signal })
+// Devuelve también la fuente para que el panel avise si el texto es de
+// respaldo local en vez de disfrazarlo de IA.
+export async function generateTextDetailedWithProvider({ provider, model, prompt, signal }) {
+  if (provider === 'server') {
+    return generateStudioText({ prompt, model, signal })
   }
-  return generateWithOllama({ model, prompt, signal })
+  if (provider === 'openrouter') {
+    return { text: await generateWithOpenRouter({ model, prompt, signal }), source: 'llm', provider: 'openrouter' }
+  }
+  return { text: await generateWithOllama({ model, prompt, signal }), source: 'llm', provider: 'ollama' }
+}
+
+export async function generateTextWithProvider(args) {
+  const { text } = await generateTextDetailedWithProvider(args)
+  return text
 }
 
 export function buildLunaSceneUrl(topic, category, isReel, seed, hasReference = false) {
@@ -81,7 +92,7 @@ export function buildLunaSceneUrl(topic, category, isReel, seed, hasReference = 
   const prompt = encodeURIComponent(
     `${framing}${refNote}lo-fi night illustration style, cute expressive technological ferret named Luna sitting calmly on the hood of a vintage car in soft rain overlooking distant city lights and dark hills, holding a warm glowing mug, deep obsidian black sky with large clean empty upper area, electric blue, neon violet and warm golden accents, clean digital art without text or watermarks, mood: ${topic || category}`
   )
-  return `https://image.pollinations.ai/prompt/${prompt}?width=1024&height=${isReel ? 1344 : 1024}&nologo=true&seed=${seed}`
+  return `https://image.pollinations.ai/prompt/${prompt}?width=1024&height=${isReel ? 1344 : 1024}&nologo=true&seed=${seed}&referrer=neura-social`
 }
 
 const MONTHS_ES = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC']
@@ -146,7 +157,7 @@ function parseGeneratedPiece(rawText, slot) {
 }
 
 export async function generateWeeklyPlanWithProvider({
-  provider = 'ollama',
+  provider = 'server',
   model,
   focusTopic = '',
   hasReference = false,

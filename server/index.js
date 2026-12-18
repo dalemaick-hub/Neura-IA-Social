@@ -5,6 +5,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { PORT, OUTPUT_DIR, DIST_DIR, API_SECRET, isCorsOriginAllowed, ON_RENDER, CLOUD_LLM_PROVIDERS, storage, llm, ensureBaseDirs } from './config.js'
 import { getAutopilotState } from './services/autopilot.js'
 import { reelsRouter } from './routes/reels.js'
+import { studioRouter } from './routes/studio.js'
 
 ensureBaseDirs()
 
@@ -49,6 +50,7 @@ app.get('/api/health', (_req, res) => {
 })
 
 app.use('/api', reelsRouter)
+app.use('/api', studioRouter)
 
 // En producción, sirve el build de Vite y enruta el SPA.
 if (fs.existsSync(DIST_DIR)) {

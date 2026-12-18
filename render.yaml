@@ -19,24 +19,44 @@ services:
       # === 2) Dominio de tu web en Vercel (o "*") ===
       - key: CORS_ORIGIN
         sync: false
+      # Secreto de la API (mismo valor en VITE_API_SECRET de Vercel).
+      - key: API_SECRET
+        sync: false
       # Rutas temporales (el disco del plan Free es efímero: se borra al reiniciar).
       - key: OUTPUT_DIR
         value: /tmp/neura/output
       - key: DATA_DIR
         value: /tmp/neura/data
       # === 3) LLM: en la nube usa Groq (en Render no hay Ollama) ===
+      # El panel IA usa Groq primero; basta GROQ_API_KEY o LLM_API_KEY.
       - key: LLM_PROVIDER
         value: groq
+      - key: GROQ_API_KEY
+        sync: false
       - key: LLM_API_KEY
         sync: false
       - key: LLM_MODEL
         value: openai/gpt-oss-120b
       - key: LLM_BASE_URL
         value: https://api.groq.com/openai/v1
-      # === 4) Imágenes 9:16 (token opcional para quitar el límite) ===
+      - key: OPENROUTER_API_KEY
+        sync: false
+      # === 4) Imágenes del panel y Reels (cadena de proveedores) ===
+      # Pollinations gratis limita a 1 imagen/45s por red: el token lo quita.
+      # Con OPENAI_API_KEY e IMAGE_PROVIDER=openai usa gpt-image-1.
       - key: IMAGE_PROVIDER
         value: pollinations
       - key: POLLINATIONS_TOKEN
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_IMAGE_MODEL
+        value: gpt-image-1
+      - key: TOGETHER_API_KEY
+        sync: false
+      - key: REPLICATE_API_TOKEN
+        sync: false
+      - key: HUGGINGFACE_API_KEY
         sync: false
       # === 5) Almacenamiento del MP4 (IMPORTANTE para que IG pueda descargarlo) ===
       # Usa supabase (bucket público) o cloudinary. NO uses dry-run en la nube.

@@ -52,14 +52,19 @@ function extractJson(text) {
   return JSON.parse(candidate.slice(start, end + 1))
 }
 
-async function callOllama(prompt) {
+async function callOllama(prompt, { json = true, model } = {}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 120000)
   try {
     const response = await fetch(`${llm.ollamaBaseUrl}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: llm.ollamaModel, prompt, stream: false, format: 'json' }),
+      body: JSON.stringify({
+        model: model || llm.ollamaModel,
+        prompt,
+        stream: false,
+        ...(json ? { format: 'json' } : {}),
+      }),
       signal: controller.signal,
     })
     if (!response.ok) throw new Error(`Ollama respondió ${response.status}`)
@@ -70,26 +75,30 @@ async function callOllama(prompt) {
   }
 }
 
-async function callCloudLLM(prompt) {
-  if (!llm.apiKey) throw new Error(`Falta LLM_API_KEY para el proveedor ${llm.provider}`)
+async function callCloudProvider(provider, prompt, { json = true, model } = {}) {
+  const apiKey = llm.keys?.[provider] || (provider === llm.provider ? llm.apiKey : '')
+  if (!apiKey) throw new Error(`Falta la clave de ${provider} en el servidor`)
+  const baseUrl = provider === llm.provider && llm.baseUrl ? llm.baseUrl : llm.baseUrls[provider]
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 120000)
   try {
-    const response = await fetch(`${llm.baseUrl}/chat/completions`, {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${llm.apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: llm.model,
+        model: model || llm.models[provider],
         messages: [{ role: 'user', content: prompt }],
-        response_format: { type: 'json_object' },
+        ...(json ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: controller.signal,
     })
-    if (!response.ok) throw new Error(`LLM respondió ${response.status}`)
-    const data = await response.json()
+    const data = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(data?.error?.message || `${provider} respondió ${response.status}`)
+    }
     return data?.choices?.[0]?.message?.content || ''
   } finally {
     clearTimeout(timer)
@@ -97,7 +106,81 @@ async function callCloudLLM(prompt) {
 }
 
 export async function callLLM(prompt) {
-  return CLOUD_LLM_PROVIDERS.includes(llm.provider) ? callCloudLLM(prompt) : callOllama(prompt)
+  return CLOUD_LLM_PROVIDERS.includes(llm.provider)
+    ? callCloudProvider(llm.provider, prompt)
+    : callOllama(prompt)
+}
+
+// Texto para el panel IA: Groq primero (gratis y rápido), después el
+// proveedor configurado, OpenRouter y Ollama local si aplica. Las claves
+// viven solo en el servidor. Si nada responde, devuelve un respaldo
+// marcado como tal para que el panel lo avise en vez de disfrazarlo.
+export async function generatePanelText(prompt, { model } = {}) {
+  const cleanPrompt = String(prompt || '').trim()
+  if (!cleanPrompt) throw new Error('Falta el prompt')
+  const chain = [...new Set(['groq', llm.provider, 'openrouter', 'openai'])]
+    .filter(provider => CLOUD_LLM_PROVIDERS.includes(provider))
+  const errors = []
+
+  for (const provider of chain) {
+    if (!llm.keys?.[provider] && !(provider === llm.provider && llm.apiKey)) continue
+    try {
+      const text = await callCloudProvider(provider, cleanPrompt, {
+        json: false,
+        model: provider === 'openrouter' ? model : undefined,
+      })
+      if (String(text).trim()) {
+        return { text: String(text).trim(), source: 'llm', provider, errors }
+      }
+      errors.push(`${provider}: respuesta vacía`)
+    } catch (err) {
+      errors.push(`${provider}: ${err.message}`)
+    }
+  }
+
+  if (llm.provider === 'ollama') {
+    try {
+      const text = await callOllama(cleanPrompt, { json: false })
+      if (String(text).trim()) {
+        return { text: String(text).trim(), source: 'llm', provider: 'ollama', errors }
+      }
+      errors.push('ollama: respuesta vacía')
+    } catch (err) {
+      errors.push(`ollama: ${err.message}`)
+    }
+  }
+
+  return {
+    text: fallbackPanelText(cleanPrompt),
+    source: 'fallback',
+    provider: 'local',
+    warning: 'La IA de texto no respondió (revisa GROQ_API_KEY o LLM_API_KEY en el servidor): la frase es de respaldo local. Puedes escribir la tuya.',
+    errors,
+  }
+}
+
+function fallbackPanelText(prompt) {
+  const quote = 'a veces no hace falta ruido, solo ir por lo que importa.'
+  if (/FRASE_IMAGEN:/i.test(prompt)) {
+    return [
+      `FRASE_IMAGEN: ${quote}`,
+      'COPY: Un paso a la vez, con Luna al lado.',
+      'HASHTAGS: #neurasocial #taviis21 #luna #reflexiones #calma',
+    ].join('\n')
+  }
+  if (/T[ÍI]TULO:/i.test(prompt) && /FRASE:/i.test(prompt)) {
+    return [
+      'TÍTULO: Con calma y Luna',
+      `FRASE: ${quote}`,
+      'COPY: Un paso a la vez, con Luna al lado.',
+      'GUION:',
+      `- 0-3s: ${quote}`,
+      '- 3-10s: Respira, ordena una cosa y sigue.',
+      '- 10-15s: Tu ritmo también cuenta.',
+      'HASHTAGS: #neurasocial #taviis21 #luna #reflexiones #calma',
+    ].join('\n')
+  }
+  return quote
 }
 
 export { extractJson }

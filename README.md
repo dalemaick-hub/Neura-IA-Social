@@ -47,19 +47,23 @@ API_SECRET=
 # En producción pon tu dominio de Vercel, ej. https://tu-app.vercel.app
 CORS_ORIGIN=
 
-# LLM (guion y copy)
-LLM_PROVIDER=ollama
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=llama3.1
-# Para la nube (OpenRouter):
-# LLM_PROVIDER=openrouter
+# LLM (guion, copy y panel IA; en producción Groq, sin Ollama)
+LLM_PROVIDER=groq
+GROQ_API_KEY=          # o LLM_API_KEY con LLM_PROVIDER=groq
 LLM_API_KEY=
-LLM_MODEL=meta-llama/llama-3.3-70b-instruct:free
-LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_MODEL=openai/gpt-oss-120b
+LLM_BASE_URL=https://api.groq.com/openai/v1
+OPENROUTER_API_KEY=    # opcional, respaldo del panel
+OLLAMA_BASE_URL=http://127.0.0.1:11434   # solo desarrollo local
+OLLAMA_MODEL=llama3.1
 
-# Imágenes
+# Imágenes (panel 1:1, 4:5, 9:16 y escenas de Reel)
+# Cadena en servidor: IMAGE_PROVIDER primero y luego claves disponibles.
+# Pollinations gratis limita a 1 imagen/45s por red (402 FREE_LIMIT).
 IMAGE_PROVIDER=pollinations
-POLLINATIONS_TOKEN=
+POLLINATIONS_TOKEN=    # opcional, quita el límite gratuito
+OPENAI_API_KEY=        # opcional: gpt-image-1 si IMAGE_PROVIDER=openai
+OPENAI_IMAGE_MODEL=gpt-image-1
 
 # Almacenamiento externo (para que Instagram pueda descargar el MP4)
 STORAGE_PROVIDER=dry-run   # supabase | cloudinary en producción
@@ -101,6 +105,15 @@ npm start
 
 Abre la vista **Reels** para crear un Reel: escribe una idea, elige el estilo (cinematográfico, anime, minimalista, realista), genera y revisa el resultado.
 
+En el **panel IA** eliges estilo de imagen (**Dalemaick y Luna**: cómic al
+atardecer con frase manuscrita y firma; **Calavera acuarela**: chibi de
+acuarela sobre papel blanco; **Luna nocturna**: viñeta lo-fi), formato
+(1:1, 4:5 o 9:16) y, si quieres, tu propia frase; si la dejas vacía la
+genera la IA. La ilustración se genera en el servidor sin texto y la frase
+se compone encima en canvas con fuente manuscrita, para que el español
+salga perfecto. La generación puede tardar 30-90 segundos; si la IA de
+imagen no responde, el panel lo avisa y marca el fondo local como respaldo.
+
 ## Flujo de trabajo
 1. **Guion:** el LLM genera título, hook, escenas (subtítulos en español + prompts de imagen en inglés) y el caption con hashtags.
 2. **Imágenes:** se genera una imagen 9:16 por escena (con respaldo local si el proveedor falla).
@@ -117,6 +130,11 @@ Abre la vista **Reels** para crear un Reel: escribe una idea, elige el estilo (c
 - `POST /api/reels/:id/approve-and-publish`
 - `DELETE /api/reels/:id`
 - Autopiloto: `GET /api/autopilot`, `POST /api/autopilot/start|stop|run-now`
+- Panel IA: `GET /api/images/presets` ·
+  `POST /api/images/generate` `{ preset, topic, category, format, seed }`
+  (imagen en servidor, cadena de proveedores, `source: remote|local`) ·
+  `POST /api/text/generate` `{ prompt, model? }` (Groq primero,
+  `source: llm|fallback`)
 - `POST /api/openrouter` `{ model, messages }` (proxy con la clave en el servidor)
 - Salud: `GET /api/health` (única ruta sin autenticación)
 
