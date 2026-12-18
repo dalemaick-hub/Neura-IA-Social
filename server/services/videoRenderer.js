@@ -82,6 +82,10 @@ function drawtextFilters(lines, font, projectId, sceneNumber) {
   })
 }
 
+// Ojo: fluent-ffmpeg .save() ya arranca el proceso; si además se llama
+// .run() aquí, dos ffmpeg escriben el mismo archivo a la vez y el MP4
+// sale corrupto. Por eso los comandos usan .output() y se arrancan una
+// sola vez, aquí.
 function ffmpegRun(command) {
   return new Promise((resolve, reject) => {
     command
@@ -121,7 +125,7 @@ function renderScene({ projectId, scene, font }) {
     .outputOptions('-pix_fmt', 'yuv420p')
     .outputOptions('-r', String(FPS))
     .outputOptions('-video_track_timescale', '30000')
-    .save(segmentPath)
+    .output(segmentPath)
 
   return ffmpegRun(command).then(() => segmentPath)
 }
@@ -138,7 +142,7 @@ function concatSegments(projectId, segmentPaths) {
     .input(listPath)
     .inputOptions('-f', 'concat', '-safe', '0')
     .outputOptions('-c', 'copy')
-    .save(joinedPath)
+    .output(joinedPath)
 
   return ffmpegRun(command).then(() => joinedPath)
 }
@@ -220,7 +224,7 @@ function muxAudio({ projectId, joinedPath, totalDuration, scenes, voiceTracks })
     .outputOptions('-t', totalDuration.toFixed(2))
     .outputOptions('-movflags', '+faststart')
     .outputOptions('-y')
-    .save(outputPath)
+    .output(outputPath)
 
   return ffmpegRun(command).then(() => ({
     outputPath,

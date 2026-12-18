@@ -256,6 +256,15 @@ async function runDailyTick() {
 
 // ---------- Programación (un solo timer) ----------
 
+// unref: el timer no debe mantener vivo el proceso por sí solo. En el
+// servidor, el listener de Express ya mantiene el proceso despierto y el
+// timer dispara igual; sin unref, importar este módulo (p. ej. en los
+// tests, con el autopiloto activado en disco) colgaba `npm test`.
+function armTimer(timer) {
+  if (timer && typeof timer.unref === 'function') timer.unref()
+  return timer
+}
+
 function clearTimer() {
   if (state.timer) {
     clearTimeout(state.timer)
@@ -271,17 +280,17 @@ function scheduleTimer(retryDelayMs = null) {
 
   if (state.mode === 'interval') {
     state.nextRunAt = new Date(Date.now() + state.intervalMinutes * 60 * 1000).toISOString()
-    state.timer = setInterval(() => {
+    state.timer = armTimer(setInterval(() => {
       state.nextRunAt = new Date(Date.now() + state.intervalMinutes * 60 * 1000).toISOString()
       runAutopilotTick()
-    }, state.intervalMinutes * 60 * 1000)
+    }, state.intervalMinutes * 60 * 1000))
     return
   }
 
   // Modo diario.
   if (retryDelayMs) {
     state.nextRunAt = new Date(Date.now() + retryDelayMs).toISOString()
-    state.timer = setTimeout(runDailyTick, retryDelayMs)
+    state.timer = armTimer(setTimeout(runDailyTick, retryDelayMs))
     return
   }
   const next = nextDailyRun({
@@ -294,11 +303,11 @@ function scheduleTimer(retryDelayMs = null) {
   const delay = Math.max(0, next.runAt.getTime() - Date.now())
   if (delay > MAX_TIMEOUT_MS) {
     // setTimeout desborda a ~24,8 días: despertar antes y reprogramar.
-    state.timer = setTimeout(scheduleTimer, MAX_TIMEOUT_MS)
+    state.timer = armTimer(setTimeout(scheduleTimer, MAX_TIMEOUT_MS))
     return
   }
   // Catch-up: pequeña espera para no bloquear el arranque del servidor.
-  state.timer = setTimeout(runDailyTick, next.catchUp ? 1000 : delay)
+  state.timer = armTimer(setTimeout(runDailyTick, next.catchUp ? 1000 : delay))
 }
 
 export function startAutopilot() {
