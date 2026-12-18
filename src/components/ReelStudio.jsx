@@ -210,11 +210,22 @@ export function ReelStudio() {
     }
   }
 
+  function autopilotConfig(overrides = {}) {
+    return {
+      mode: autopilot?.mode || 'daily',
+      dailyTime: autopilot?.dailyTime || '07:00',
+      timeZone: autopilot?.timeZone || 'Europe/Madrid',
+      intervalMinutes: autopilot?.intervalMinutes || 30,
+      maxPending: autopilot?.maxPending || 3,
+      ...overrides,
+    }
+  }
+
   async function toggleAutopilot() {
     try {
       const next = autopilot?.enabled
         ? await reelsApi.autopilotStop()
-        : await reelsApi.autopilotStart(autopilot?.intervalMinutes || 30, autopilot?.maxPending || 3)
+        : await reelsApi.autopilotStart(autopilotConfig())
       setAutopilot(next)
       refreshHistory()
     } catch (err) {
@@ -223,12 +234,12 @@ export function ReelStudio() {
   }
 
   async function handleAutopilotConfig(field, value) {
-    const intervalMinutes = field === 'intervalMinutes' ? Number(value) : (autopilot?.intervalMinutes || 30)
-    const maxPending = field === 'maxPending' ? Number(value) : (autopilot?.maxPending || 3)
+    const numeric = field === 'intervalMinutes' || field === 'maxPending'
+    const config = autopilotConfig({ [field]: numeric ? Number(value) : value })
     try {
-      const next = autopilot?.enabled
-        ? await reelsApi.autopilotStart(intervalMinutes, maxPending)
-        : { ...(autopilot || {}), intervalMinutes, maxPending }
+      // Configurar persiste en el servidor sin activar ni desactivar;
+      // si está activo, reprograma el timer con la nueva configuración.
+      const next = await reelsApi.autopilotConfigure(config)
       setAutopilot(next)
     } catch (err) {
       setNotice({ type: 'error', text: err.message })
@@ -352,6 +363,42 @@ export function ReelStudio() {
               </p>
             )}
 
+            {(current.llmProvider || current.topicLlmProvider) && (
+              <p className="reel-publish-msg">
+                <Bot size={14} /> Texto: {current.llmProvider || current.topicLlmProvider}
+                {(current.llmModel || current.topicLlmModel)
+                  ? ` · ${current.llmModel || current.topicLlmModel}`
+                  : ''}
+                {current.rationale ? ` · ${current.rationale}` : ''}
+              </p>
+            )}
+
+            {current.voiceover && (
+              <p className={current.voiceover.status === 'ok' ? 'reel-publish-msg' : 'reel-error'}>
+                {current.voiceover.status === 'ok' ? <Check size={14} /> : <AlertTriangle size={14} />}
+                {' '}Voz en off: {current.voiceover.status === 'ok'
+                  ? `${current.voiceover.provider} · ${current.voiceover.voice} · ${current.voiceover.tracks?.length || 0} escenas`
+                  : current.voiceover.warning || current.voiceover.status}
+                {current.musicFile ? ` · música: ${current.musicFile}` : ' · sin música (assets/music vacía)'}
+              </p>
+            )}
+
+            {current.qualityReport && (
+              <div className={current.qualityReport.warnings?.length ? 'reel-error' : 'reel-publish-msg'}>
+                {current.qualityReport.warnings?.length ? <AlertTriangle size={14} /> : <Check size={14} />}
+                <span>
+                  Calidad: {current.qualityReport.width}x{current.qualityReport.height}
+                  {' · '}{current.qualityReport.durationSeconds}s
+                  {current.qualityReport.meanVolumeDb != null
+                    ? ` · volumen medio ${current.qualityReport.meanVolumeDb} dB`
+                    : ''}
+                  {current.qualityReport.warnings?.length
+                    ? ` · Avisos: ${current.qualityReport.warnings.join(' ')}`
+                    : ' · sin avisos'}
+                </span>
+              </div>
+            )}
+
             <div className="reel-actions">
               <button type="button" className="publish-button" onClick={handleApprove} disabled={!canPublish || publishing}>
                 {publishing ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
@@ -465,6 +512,9 @@ export function ReelStudio() {
 
 function AutopilotPanel({ state, onToggle, onConfig, onRunNow, onRefresh }) {
   const enabled = Boolean(state?.enabled)
+  const mode = state?.mode || 'daily'
+  const dailyTime = state?.dailyTime || '07:00'
+  const timeZone = state?.timeZone || 'Europe/Madrid'
   return (
     <div className={`panel autopilot-panel ${enabled ? 'on' : ''}`}>
       <div className="autopilot-head">
@@ -474,8 +524,10 @@ function AutopilotPanel({ state, onToggle, onConfig, onRunNow, onRefresh }) {
             <strong>Autopiloto IA</strong>
             <small>
               {enabled
-                ? `Activo · crea un Reel cada ${state?.intervalMinutes || 30} min · ${state?.generatedCount || 0} generados`
-                : 'Apagado · la IA propone temas y crea Reels por su cuenta'}
+                ? mode === 'daily'
+                  ? `Activo · 1 Reel diario a las ${dailyTime} (${timeZone}) · ${state?.generatedCount || 0} generados${state?.nextRunAt ? ` · próximo: ${formatDate(state.nextRunAt)}` : ''}`
+                  : `Activo · crea un Reel cada ${state?.intervalMinutes || 30} min · ${state?.generatedCount || 0} generados`
+                : `Apagado · ${mode === 'daily' ? `1 Reel diario a las ${dailyTime} (${timeZone}), listo para tu aprobación` : 'la IA propone temas y crea Reels por su cuenta'}`}
             </small>
           </div>
         </div>
@@ -486,16 +538,45 @@ function AutopilotPanel({ state, onToggle, onConfig, onRunNow, onRefresh }) {
 
       <div className="autopilot-controls">
         <label className="field-group">
-          <span>Intervalo (min)</span>
-          <input
-            type="number"
-            min={5}
-            max={1440}
-            className="post-input"
-            value={state?.intervalMinutes || 30}
-            onChange={e => onConfig('intervalMinutes', e.target.value)}
-          />
+          <span>Modo</span>
+          <select className="post-select" value={mode} onChange={e => onConfig('mode', e.target.value)}>
+            <option value="daily">Diario (1 al día)</option>
+            <option value="interval">Por intervalo</option>
+          </select>
         </label>
+        {mode === 'daily' ? (
+          <>
+            <label className="field-group">
+              <span>Hora diaria</span>
+              <input
+                type="time"
+                className="post-input"
+                value={dailyTime}
+                onChange={e => e.target.value && onConfig('dailyTime', e.target.value)}
+              />
+            </label>
+            <label className="field-group">
+              <span>Zona horaria</span>
+              <select className="post-select" value={timeZone} onChange={e => onConfig('timeZone', e.target.value)}>
+                <option value="Europe/Madrid">Europe/Madrid</option>
+                <option value="America/Bogota">America/Bogota</option>
+                <option value="UTC">UTC</option>
+              </select>
+            </label>
+          </>
+        ) : (
+          <label className="field-group">
+            <span>Intervalo (min)</span>
+            <input
+              type="number"
+              min={5}
+              max={1440}
+              className="post-input"
+              value={state?.intervalMinutes || 30}
+              onChange={e => onConfig('intervalMinutes', e.target.value)}
+            />
+          </label>
+        )}
         <label className="field-group">
           <span>Máx. Reels pendientes</span>
           <input

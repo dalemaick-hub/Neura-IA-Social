@@ -5,6 +5,8 @@ import { publishProgress } from './progress.js'
 import { generateScript } from './services/scriptGenerator.js'
 import { generateImagesForScenes, regenerateSingleImage } from './services/imageGenerator.js'
 import { renderReel } from './services/videoRenderer.js'
+import { generateVoiceover, voiceoverSummary } from './services/voiceover.js'
+import { checkReelQuality } from './services/qualityCheck.js'
 import { approveAndPublish } from './services/instagramPublisher.js'
 
 function reelUrlFor(id) {
@@ -55,6 +57,10 @@ export function createProjectShell({ topic, style, source = 'manual' }) {
     source,
     status: 'ENCOLADO',
     generatedBy: null,
+    llmProvider: null,
+    llmModel: null,
+    topicLlmProvider: null,
+    topicLlmModel: null,
     llmError: null,
     title: '',
     hook: '',
@@ -64,6 +70,10 @@ export function createProjectShell({ topic, style, source = 'manual' }) {
     reelPath: null,
     reelUrl: null,
     durationSeconds: 0,
+    voiceover: null,
+    qualityReport: null,
+    musicFile: null,
+    rationale: null,
     instagramId: null,
     permalink: null,
     publicUrl: null,
@@ -90,6 +100,8 @@ export async function runGeneration(project) {
       scenes: script.scenes,
       instagramCaption: script.instagramCaption,
       generatedBy: script.generatedBy,
+      llmProvider: script.llmProvider || null,
+      llmModel: script.llmModel || null,
       llmError: script.llmError || null,
     })
     if (script.generatedBy === 'fallback') {
@@ -100,36 +112,68 @@ export async function runGeneration(project) {
       })
     }
 
-    publishProgress(id, { stage: 'images', message: '2/3 · Generando imágenes 9:16…', progress: 30 })
+    publishProgress(id, { stage: 'images', message: '2/4 · Generando imágenes 9:16…', progress: 25 })
     const images = await generateImagesForScenes({
       projectId: id,
       scenes: script.scenes,
       onProgress: (current, total) =>
         publishProgress(id, {
           stage: 'images',
-          message: `2/3 · Imagen ${current}/${total}…`,
-          progress: 30 + Math.round((current / total) * 40),
+          message: `2/4 · Imagen ${current}/${total}…`,
+          progress: 25 + Math.round((current / total) * 25),
         }),
     })
     updateProject(id, { images })
 
-    publishProgress(id, { stage: 'render', message: '3/3 · Renderizando Reel MP4…', progress: 72 })
-    const { outputPath, durationSeconds } = await renderReel({
+    // Voz en off por escena: nunca tumba el Reel (degradación elegante).
+    publishProgress(id, { stage: 'voice', message: '3/4 · Generando voz en off…', progress: 52 })
+    const voiceover = await generateVoiceover({
       projectId: id,
       scenes: script.scenes,
+      onProgress: (current, total) =>
+        publishProgress(id, {
+          stage: 'voice',
+          message: `3/4 · Voz escena ${current}/${total}…`,
+          progress: 52 + Math.round((current / total) * 13),
+        }),
+    })
+    updateProject(id, { scenes: voiceover.scenes, voiceover: voiceoverSummary(voiceover) })
+    if (voiceover.warning) {
+      publishProgress(id, { stage: 'voice', message: `Aviso de voz: ${voiceover.warning}`, progress: 65 })
+    }
+
+    publishProgress(id, { stage: 'render', message: '4/4 · Renderizando Reel MP4…', progress: 68 })
+    const rendered = await renderReel({
+      projectId: id,
+      scenes: voiceover.scenes,
+      voiceTracks: voiceover.tracks,
       onProgress: p =>
         publishProgress(id, {
           stage: 'render',
-          message: `3/3 · ${p.message}`,
-          progress: 72 + Math.round((p.progress || 0) * 0.28),
+          message: `4/4 · ${p.message}`,
+          progress: 68 + Math.round((p.progress || 0) * 0.27),
         }),
     })
 
+    publishProgress(id, { stage: 'qc', message: 'Control de calidad del Reel…', progress: 97 })
+    const qualityReport = await checkReelQuality({
+      filePath: rendered.outputPath,
+      expectedDurationSeconds: rendered.durationSeconds,
+      scenes: voiceover.scenes,
+      images,
+      voiceStatus: voiceover.status,
+    })
+    if (!qualityReport.ok) {
+      throw new Error(`Render inválido: ${qualityReport.errors.join(' ')}`)
+    }
+
     const updated = updateProject(id, {
       status: 'PENDIENTE_APROBACION',
-      reelPath: outputPath,
+      reelPath: rendered.outputPath,
       reelUrl: reelUrlFor(id),
-      durationSeconds,
+      durationSeconds: qualityReport.durationSeconds || rendered.durationSeconds,
+      musicFile: rendered.musicFile,
+      qualityReport,
       error: null,
     })
     publishProgress(id, { stage: 'done', message: 'Reel listo para revisar ✅', progress: 100, status: updated.status })
@@ -158,18 +202,43 @@ async function runRegeneration({ project, sceneNumber, customPrompt }) {
     )
     updateProject(id, { images })
 
-    publishProgress(id, { stage: 'render', message: 'Re-renderizando Reel…', progress: 60 })
-    const { outputPath, durationSeconds } = await renderReel({
+    // Reutiliza la voz ya generada (las escenas no cambian al regenerar
+    // una imagen); en proyectos antiguos sin voz, la genera ahora.
+    publishProgress(id, { stage: 'voice', message: 'Preparando voz en off…', progress: 45 })
+    const voiceover = await generateVoiceover({
       projectId: id,
       scenes: project.scenes,
-      onProgress: p => publishProgress(id, { stage: 'render', message: p.message, progress: 60 + Math.round((p.progress || 0) * 0.4) }),
+      reuseExisting: true,
     })
+    updateProject(id, { scenes: voiceover.scenes, voiceover: voiceoverSummary(voiceover) })
+
+    publishProgress(id, { stage: 'render', message: 'Re-renderizando Reel…', progress: 60 })
+    const rendered = await renderReel({
+      projectId: id,
+      scenes: voiceover.scenes,
+      voiceTracks: voiceover.tracks,
+      onProgress: p => publishProgress(id, { stage: 'render', message: p.message, progress: 60 + Math.round((p.progress || 0) * 0.35) }),
+    })
+
+    publishProgress(id, { stage: 'qc', message: 'Control de calidad del Reel…', progress: 97 })
+    const qualityReport = await checkReelQuality({
+      filePath: rendered.outputPath,
+      expectedDurationSeconds: rendered.durationSeconds,
+      scenes: voiceover.scenes,
+      images,
+      voiceStatus: voiceover.status,
+    })
+    if (!qualityReport.ok) {
+      throw new Error(`Render inválido: ${qualityReport.errors.join(' ')}`)
+    }
 
     const updated = updateProject(id, {
       status: 'PENDIENTE_APROBACION',
-      reelPath: outputPath,
+      reelPath: rendered.outputPath,
       reelUrl: reelUrlFor(id),
-      durationSeconds,
+      durationSeconds: qualityReport.durationSeconds || rendered.durationSeconds,
+      musicFile: rendered.musicFile,
+      qualityReport,
       error: null,
     })
     publishProgress(id, { stage: 'done', message: 'Reel actualizado ✅', progress: 100, status: updated.status })

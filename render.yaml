@@ -41,6 +41,19 @@ services:
         value: https://api.groq.com/openai/v1
       - key: OPENROUTER_API_KEY
         sync: false
+      # === 3b) Voz en off (Edge TTS gratis, sin clave) y autopiloto diario ===
+      - key: TTS_PROVIDER
+        value: edge
+      - key: TTS_VOICE
+        value: es-ES-AlvaroNeural
+      - key: MUSIC_VOLUME
+        value: "0.1"
+      - key: AUTOPILOT_MODE
+        value: daily
+      - key: AUTOPILOT_DAILY_TIME
+        value: "07:00"
+      - key: AUTOPILOT_TIMEZONE
+        value: Europe/Madrid
       # === 4) Imágenes del panel y Reels (cadena de proveedores) ===
       # Pollinations gratis limita a 1 imagen/45s por red: el token lo quita.
       # Con OPENAI_API_KEY e IMAGE_PROVIDER=openai usa gpt-image-1.

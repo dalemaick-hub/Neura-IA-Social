@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import ffmpeg from 'fluent-ffmpeg'
-import { MUSIC_DIR, projectImagesDir, projectReelPath, projectDir } from '../config.js'
+import { MUSIC_DIR, tts, projectImagesDir, projectReelPath, projectDir } from '../config.js'
 
 const require = createRequire(import.meta.url)
 const ffmpegInstaller = require('@ffmpeg-installer/ffmpeg')
@@ -149,34 +149,88 @@ function firstMusicFile() {
   return file ? path.join(MUSIC_DIR, file) : null
 }
 
-function muxAudio({ projectId, joinedPath, totalDuration }) {
+// Mezcla final: voz de cada escena colocada al inicio de su plano
+// (adelay según la duración acumulada) + música bajita debajo con
+// fade-out. Sin voz: música sola. Sin música ni voz: silencio (Instagram
+// exige pista de audio). La música sale de assets/music (primer archivo);
+// no se descarga nada con copyright.
+function muxAudio({ projectId, joinedPath, totalDuration, scenes, voiceTracks }) {
   const outputPath = projectReelPath(projectId)
   const musicPath = firstMusicFile()
+  const tracks = (voiceTracks || []).filter(track => track?.file && fs.existsSync(track.file))
   const command = ffmpeg().input(joinedPath)
 
+  // Inicio de cada escena según las duraciones ya ajustadas a la voz.
+  const sceneStarts = new Map()
+  let cursor = 0
+  for (const scene of scenes) {
+    sceneStarts.set(scene.sceneNumber, cursor)
+    cursor += Number(scene.durationSeconds || 0)
+  }
+
+  const filters = []
+  tracks.forEach((track, index) => {
+    command.input(track.file)
+    const delayMs = Math.round((sceneStarts.get(track.sceneNumber) || 0) * 1000)
+    filters.push(`[${index + 1}:a]aresample=44100,adelay=${delayMs}|${delayMs},apad[voice${index}]`)
+  })
+
+  let musicInputIndex = null
   if (musicPath) {
+    musicInputIndex = tracks.length + 1
     command.input(musicPath).inputOptions('-stream_loop', '-1')
-    const fadeStart = Math.max(0, totalDuration - 1.5).toFixed(2)
-    command.outputOptions('-af', `volume=0.2,afade=t=out:st=${fadeStart}:d=1.5`)
+  }
+
+  const fadeStart = Math.max(0, totalDuration - 1.5).toFixed(2)
+  const musicVolume = tracks.length > 0 ? tts.musicVolume : Math.max(tts.musicVolume, 0.2)
+
+  if (tracks.length > 0) {
+    const voiceLabels = tracks.map((_, index) => `[voice${index}]`).join('')
+    // El ffmpeg de @ffmpeg-installer es antiguo y amix no tiene
+    // normalize=0: divide entre el nº de entradas, así que se compensa
+    // con volume=N (las voces no se solapan, van una tras otra).
+    filters.push(
+      `${voiceLabels}amix=inputs=${tracks.length},volume=${tracks.length},atrim=0:${totalDuration.toFixed(2)}[voice]`
+    )
+    if (musicPath) {
+      filters.push(
+        `[${musicInputIndex}:a]aresample=44100,volume=${musicVolume},afade=t=out:st=${fadeStart}:d=1.5,atrim=0:${totalDuration.toFixed(2)}[music]`
+      )
+      filters.push('[voice][music]amix=inputs=2,volume=2[aout]')
+    } else {
+      filters.push('[voice]anull[aout]')
+    }
+  } else if (musicPath) {
+    filters.push(
+      `[${musicInputIndex}:a]aresample=44100,volume=${musicVolume},afade=t=out:st=${fadeStart}:d=1.5,atrim=0:${totalDuration.toFixed(2)}[aout]`
+    )
   } else {
     command.input('anullsrc=channel_layout=stereo:sample_rate=44100').inputOptions('-f', 'lavfi')
+    filters.push('[1:a]anull[aout]')
   }
 
   command
+    .outputOptions('-filter_complex', filters.join(';'))
     .outputOptions('-map', '0:v:0')
-    .outputOptions('-map', '1:a:0')
+    .outputOptions('-map', '[aout]')
     .outputOptions('-c:v', 'copy')
     .outputOptions('-c:a', 'aac')
     .outputOptions('-b:a', '128k')
     .outputOptions('-ar', '44100')
-    .outputOptions('-shortest')
+    .outputOptions('-t', totalDuration.toFixed(2))
     .outputOptions('-movflags', '+faststart')
+    .outputOptions('-y')
     .save(outputPath)
 
-  return ffmpegRun(command).then(() => outputPath)
+  return ffmpegRun(command).then(() => ({
+    outputPath,
+    musicFile: musicPath ? path.basename(musicPath) : null,
+    musicVolume: musicPath ? musicVolume : null,
+    voiceTrackCount: tracks.length,
+  }))
 }
 
-export async function renderReel({ projectId, scenes, onProgress }) {
+export async function renderReel({ projectId, scenes, voiceTracks = [], onProgress }) {
   if (!Array.isArray(scenes) || scenes.length === 0) {
     throw new Error('No hay escenas para renderizar')
   }
@@ -201,9 +255,9 @@ export async function renderReel({ projectId, scenes, onProgress }) {
   emit(onProgress, { stage: 'render', message: 'Añadiendo pista de audio…', progress: 95 })
 
   try {
-    const outputPath = await muxAudio({ projectId, joinedPath, totalDuration })
+    const muxed = await muxAudio({ projectId, joinedPath, totalDuration, scenes, voiceTracks })
     emit(onProgress, { stage: 'render', message: 'Reel listo.', progress: 100 })
-    return { outputPath, durationSeconds: totalDuration }
+    return { ...muxed, durationSeconds: totalDuration }
   } finally {
     // Limpieza de temporales: segmentos, joined, lista y subtítulos.
     const dir = projectDir(projectId)

@@ -37,8 +37,11 @@ export const reelsApi = {
   remove: id => request(`/reels/${id}`, { method: 'DELETE' }),
 
   autopilotState: () => request('/autopilot'),
-  autopilotStart: (intervalMinutes, maxPending) =>
-    request('/autopilot/start', { method: 'POST', body: JSON.stringify({ intervalMinutes, maxPending }) }),
+  // config: { mode: 'daily'|'interval', dailyTime, timeZone, intervalMinutes, maxPending }
+  autopilotStart: config =>
+    request('/autopilot/start', { method: 'POST', body: JSON.stringify(config || {}) }),
+  autopilotConfigure: config =>
+    request('/autopilot/configure', { method: 'POST', body: JSON.stringify(config || {}) }),
   autopilotStop: () => request('/autopilot/stop', { method: 'POST' }),
   autopilotRunNow: () => request('/autopilot/run-now', { method: 'POST' }),
 }

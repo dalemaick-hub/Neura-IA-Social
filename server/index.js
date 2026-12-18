@@ -4,6 +4,7 @@ import express from 'express'
 import { timingSafeEqual } from 'node:crypto'
 import { PORT, OUTPUT_DIR, DIST_DIR, API_SECRET, isCorsOriginAllowed, ON_RENDER, CLOUD_LLM_PROVIDERS, storage, llm, ensureBaseDirs } from './config.js'
 import { getAutopilotState } from './services/autopilot.js'
+import { getOllamaStatus, refreshOllamaModels } from './services/scriptGenerator.js'
 import { reelsRouter } from './routes/reels.js'
 import { studioRouter } from './routes/studio.js'
 
@@ -45,8 +46,21 @@ app.use('/api', requireApiSecret)
 // Archivos multimedia generados (imágenes y MP4) con acceso público.
 app.use('/output', express.static(OUTPUT_DIR, { maxAge: '1h' }))
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'neura-social-reels', autopilot: getAutopilotState() })
+app.get('/api/health', async (_req, res) => {
+  // En local, refresca qué modelos tiene su Ollama y cuál se usaría.
+  if (!ON_RENDER) {
+    try { await refreshOllamaModels() } catch { /* el estado lleva el error */ }
+  }
+  res.json({
+    ok: true,
+    service: 'neura-social-reels',
+    autopilot: getAutopilotState(),
+    llm: {
+      provider: llm.provider,
+      preferLocalOllama: llm.preferLocalOllama,
+      ollama: ON_RENDER ? null : getOllamaStatus(),
+    },
+  })
 })
 
 app.use('/api', reelsRouter)

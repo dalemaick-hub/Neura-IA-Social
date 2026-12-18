@@ -50,8 +50,8 @@ Estilo visual con mejor rendimiento detectado: ${preferred}.
 Responde ÚNICAMENTE con JSON válido:
 { "topic": "idea concreta en español (máx 90 caracteres)", "style": "cinematografico|anime|minimalista|realista", "rationale": "por qué esta idea puede funcionar (máx 140 caracteres)" }`
 
-  const raw = await callLLM(prompt)
-  return extractJson(raw)
+  const { text: raw, provider, model } = await callLLM(prompt)
+  return { ...extractJson(raw), llmProvider: provider, llmModel: model }
 }
 
 export async function proposeTopic({ history = [] } = {}) {
@@ -63,7 +63,13 @@ export async function proposeTopic({ history = [] } = {}) {
     const topic = String(idea.topic || '').trim()
     if (topic) {
       const style = STYLES.includes(idea.style) ? idea.style : preferred
-      return { topic: topic.slice(0, 120), style, rationale: String(idea.rationale || '').slice(0, 200) }
+      return {
+        topic: topic.slice(0, 120),
+        style,
+        rationale: String(idea.rationale || '').slice(0, 200),
+        llmProvider: idea.llmProvider || null,
+        llmModel: idea.llmModel || null,
+      }
     }
   } catch {
     // Sin LLM disponible: usamos el banco de ideas con rotación.
@@ -73,5 +79,7 @@ export async function proposeTopic({ history = [] } = {}) {
     topic: rotateSeed(exclude),
     style: preferred,
     rationale: 'Banco de ideas con rotación automática (LLM no disponible).',
+    llmProvider: null,
+    llmModel: null,
   }
 }

@@ -155,8 +155,21 @@ reelsRouter.get('/autopilot', (_req, res) => {
 })
 
 reelsRouter.post('/autopilot/start', (req, res) => {
-  configureAutopilot(req.body || {})
-  res.json(startAutopilot())
+  try {
+    configureAutopilot(req.body || {})
+    res.json(startAutopilot())
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// Configurar sin activar/desactivar (modo, hora, zona, intervalo).
+reelsRouter.post('/autopilot/configure', (req, res) => {
+  try {
+    res.json(configureAutopilot(req.body || {}))
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
 })
 
 reelsRouter.post('/autopilot/stop', (_req, res) => {

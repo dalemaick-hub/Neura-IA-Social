@@ -1,4 +1,4 @@
-import { llm, CLOUD_LLM_PROVIDERS } from '../config.js'
+import { llm, CLOUD_LLM_PROVIDERS, ON_RENDER } from '../config.js'
 
 const STYLE_DESCRIPTORS = {
   cinematografico: 'cinematic film still, dramatic volumetric lighting, shallow depth of field, moody color grading, anamorphic 35mm look',
@@ -12,6 +12,136 @@ const VERTICAL_HINT = 'Vertical 9:16 portrait composition, full-bleed, subject c
 function resolveStyle(style) {
   const key = String(style || '').toLowerCase()
   return STYLE_DESCRIPTORS[key] || STYLE_DESCRIPTORS.cinematografico
+}
+
+
+// ---------- Ollama local: autodetección de modelos ----------
+// En el PC del usuario Ollama es el proveedor principal de texto y puede
+// tener varios modelos instalados. Se consulta GET /api/tags (caché 60s),
+// se respeta OLLAMA_MODEL si está instalado y, si no, se elige el mejor
+// modelo de texto (nada de embeddings/visión para escribir guiones).
+const OLLAMA_CACHE_MS = 60000
+const ollamaState = {
+  models: [],
+  selectedModel: null,
+  lastUsedModel: null,
+  lastError: null,
+  checkedAt: null,
+  cacheExpiresAt: 0,
+}
+
+const NON_TEXT_MODEL = /(embed|embedding|llava|vision|moondream|bakllava|whisper|rerank|clip|[-_:]vl\b|[-_:]vl[-_:])/i
+const FAMILY_PREFERENCE = [
+  'qwen3', 'qwen2.5', 'llama3.3', 'llama3.2', 'llama3.1', 'llama3',
+  'mistral', 'gemma3', 'gemma2', 'phi4', 'phi3', 'deepseek', 'command-r',
+]
+
+function modelName(entry) {
+  return String(typeof entry === 'string' ? entry : entry?.name || entry?.model || '').trim()
+}
+
+function parameterBillions(entry, name) {
+  const fromDetails = String(entry?.details?.parameter_size || '').match(/([\d.]+)\s*B/i)
+  if (fromDetails) return Number(fromDetails[1])
+  const fromName = name.match(/[:\-_](\d+(?:\.\d+)?)b\b/i)
+  return fromName ? Number(fromName[1]) : null
+}
+
+export function scoreOllamaModel(entry) {
+  const name = modelName(entry)
+  if (!name) return -Infinity
+  const family = String(entry?.details?.family || '').toLowerCase()
+  if (NON_TEXT_MODEL.test(name) || NON_TEXT_MODEL.test(family)) return -Infinity
+  const lower = name.toLowerCase()
+  let score = 0
+  const familyIndex = FAMILY_PREFERENCE.findIndex(f => lower.startsWith(f) || family.startsWith(f))
+  score += familyIndex >= 0 ? (FAMILY_PREFERENCE.length - familyIndex) * 10 : 20
+  const billions = parameterBillions(entry, name)
+  if (billions != null) {
+    // Punto dulce en un PC normal: 7-14B responde bien sin eternizarse.
+    if (billions >= 7 && billions <= 14) score += 40
+    else if (billions >= 3 && billions < 7) score += 25
+    else if (billions > 14 && billions <= 32) score += 15
+    else if (billions > 32) score += 0
+    else score += 5
+  }
+  if (/instruct|chat/.test(lower)) score += 8
+  if (/coder|code/.test(lower)) score -= 12
+  if (/deepseek-r1|thinking|reasoning/.test(lower)) score -= 15
+  if (/:base\b|-base\b/.test(lower)) score -= 10
+  return score
+}
+
+// Elige modelo: el fijado en OLLAMA_MODEL si está instalado; si no, el de
+// texto con mejor puntuación. Devuelve null si no hay ninguno útil.
+export function pickOllamaModel(models, preferred = '') {
+  const entries = (models || []).filter(entry => modelName(entry))
+  if (entries.length === 0) return null
+  const wanted = String(preferred || '').trim()
+  if (wanted) {
+    const exact = entries.find(entry => modelName(entry) === wanted)
+    if (exact) return modelName(exact)
+    const untagged = entries.find(entry => modelName(entry).split(':')[0] === wanted.split(':')[0])
+    if (untagged) return modelName(untagged)
+  }
+  const ranked = entries
+    .map(entry => ({ name: modelName(entry), score: scoreOllamaModel(entry) }))
+    .filter(item => Number.isFinite(item.score))
+    .sort((a, b) => b.score - a.score)
+  return ranked[0]?.name || null
+}
+
+export async function refreshOllamaModels({ force = false } = {}) {
+  const now = Date.now()
+  if (!force && ollamaState.checkedAt && now < ollamaState.cacheExpiresAt) {
+    return ollamaState.models
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const response = await fetch(`${llm.ollamaBaseUrl}/api/tags`, { signal: controller.signal })
+    if (!response.ok) throw new Error(`Ollama respondió ${response.status} en /api/tags`)
+    const data = await response.json()
+    ollamaState.models = Array.isArray(data.models) ? data.models : []
+    ollamaState.selectedModel = pickOllamaModel(ollamaState.models, llm.ollamaModel)
+    ollamaState.lastError = ollamaState.selectedModel
+      ? null
+      : 'Ollama responde pero no hay un modelo de texto útil instalado'
+    ollamaState.checkedAt = new Date().toISOString()
+    ollamaState.cacheExpiresAt = now + OLLAMA_CACHE_MS
+    return ollamaState.models
+  } catch (err) {
+    ollamaState.models = []
+    ollamaState.selectedModel = null
+    ollamaState.lastError = err.name === 'AbortError' ? 'Ollama no respondió en 5s' : err.message
+    ollamaState.checkedAt = new Date().toISOString()
+    ollamaState.cacheExpiresAt = now + 15000
+    throw new Error(ollamaState.lastError, { cause: err })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function getOllamaStatus() {
+  return {
+    baseUrl: llm.ollamaBaseUrl,
+    preferLocal: llm.preferLocalOllama,
+    configuredModel: llm.ollamaModel || null,
+    selectedModel: ollamaState.selectedModel,
+    lastUsedModel: ollamaState.lastUsedModel,
+    installedModels: ollamaState.models.map(modelName).filter(Boolean),
+    lastError: ollamaState.lastError,
+    checkedAt: ollamaState.checkedAt,
+  }
+}
+
+async function resolveOllamaModel(requestedModel) {
+  if (requestedModel) return requestedModel
+  await refreshOllamaModels()
+  if (!ollamaState.selectedModel) {
+    throw new Error(ollamaState.lastError || 'Sin modelo de texto útil en Ollama')
+  }
+  return ollamaState.selectedModel
 }
 
 function buildPrompt(topic, styleDesc) {
@@ -53,6 +183,7 @@ function extractJson(text) {
 }
 
 async function callOllama(prompt, { json = true, model } = {}) {
+  const resolvedModel = await resolveOllamaModel(model)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 120000)
   try {
@@ -60,15 +191,17 @@ async function callOllama(prompt, { json = true, model } = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: model || llm.ollamaModel,
+        model: resolvedModel,
         prompt,
         stream: false,
         ...(json ? { format: 'json' } : {}),
       }),
       signal: controller.signal,
     })
-    if (!response.ok) throw new Error(`Ollama respondió ${response.status}`)
+    if (!response.ok) throw new Error(`Ollama respondió ${response.status} (modelo ${resolvedModel})`)
     const data = await response.json()
+    ollamaState.lastUsedModel = resolvedModel
+    ollamaState.lastError = null
     return data.response || ''
   } finally {
     clearTimeout(timer)
@@ -105,27 +238,62 @@ async function callCloudProvider(provider, prompt, { json = true, model } = {}) 
   }
 }
 
+// Texto principal (guion, temas del autopiloto, captions):
+//  - En local: Ollama primero (modelo autodetectado); la nube solo entra
+//    si Ollama no responde o no hay modelo útil.
+//  - En Render: Groq (o el proveedor en la nube configurado), como siempre.
+// Devuelve { text, provider, model } para que se vea qué IA se usó.
 export async function callLLM(prompt) {
-  return CLOUD_LLM_PROVIDERS.includes(llm.provider)
-    ? callCloudProvider(llm.provider, prompt)
-    : callOllama(prompt)
+  const errors = []
+
+  if (!ON_RENDER && llm.preferLocalOllama) {
+    try {
+      const text = await callOllama(prompt)
+      if (String(text).trim()) {
+        return { text, provider: 'ollama', model: ollamaState.lastUsedModel }
+      }
+      errors.push('ollama: respuesta vacía')
+    } catch (err) {
+      errors.push(`ollama: ${err.message}`)
+      console.warn(`[llm] Ollama local no disponible (${err.message}); pruebo la nube.`)
+    }
+  }
+
+  const cloudChain = [...new Set([llm.provider, 'groq', 'openrouter', 'openai'])]
+    .filter(provider => CLOUD_LLM_PROVIDERS.includes(provider))
+  for (const provider of cloudChain) {
+    if (!llm.keys?.[provider] && !(provider === llm.provider && llm.apiKey)) continue
+    try {
+      const text = await callCloudProvider(provider, prompt)
+      if (String(text).trim()) return { text, provider, model: llm.models[provider] || null }
+      errors.push(`${provider}: respuesta vacía`)
+    } catch (err) {
+      errors.push(`${provider}: ${err.message}`)
+    }
+  }
+
+  if (!llm.preferLocalOllama && !ON_RENDER) {
+    try {
+      const text = await callOllama(prompt)
+      if (String(text).trim()) {
+        return { text, provider: 'ollama', model: ollamaState.lastUsedModel }
+      }
+      errors.push('ollama: respuesta vacía')
+    } catch (err) {
+      errors.push(`ollama: ${err.message}`)
+    }
+  }
+
+  throw new Error(errors.join(' | ') || 'Sin proveedor de texto disponible')
 }
 
-// Texto para el panel IA: Groq primero (gratis y rápido), después el
-// proveedor configurado, OpenRouter y Ollama local si aplica. Las claves
-// viven solo en el servidor. Si nada responde, devuelve un respaldo
-// marcado como tal para que el panel lo avise en vez de disfrazarlo.
+// Texto para el panel IA: en local, Ollama primero (modelo autodetectado)
+// y la nube como respaldo; en Render, Groq primero. Las claves viven solo
+// en el servidor. Si nada responde, devuelve un respaldo marcado como tal
+// para que el panel lo avise en vez de disfrazarlo.
 export async function listOllamaModels() {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 8000)
-  try {
-    const response = await fetch(`${llm.ollamaBaseUrl}/api/tags`, { signal: controller.signal })
-    if (!response.ok) throw new Error(`Ollama respondió ${response.status}`)
-    const data = await response.json()
-    return (data.models || []).map(m => m.name).filter(Boolean)
-  } finally {
-    clearTimeout(timer)
-  }
+  const models = await refreshOllamaModels()
+  return models.map(modelName).filter(Boolean)
 }
 
 export async function generatePanelText(prompt, { model, provider: requestedProvider } = {}) {
@@ -140,7 +308,7 @@ export async function generatePanelText(prompt, { model, provider: requestedProv
     try {
       const text = await callOllama(cleanPrompt, { json: false, model })
       if (String(text).trim()) {
-        return { text: String(text).trim(), source: 'llm', provider: 'ollama', errors }
+        return { text: String(text).trim(), source: 'llm', provider: 'ollama', model: ollamaState.lastUsedModel, errors }
       }
       errors.push('ollama: respuesta vacía')
     } catch (err) {
@@ -155,6 +323,19 @@ export async function generatePanelText(prompt, { model, provider: requestedProv
     }
   }
 
+  // En local, su Ollama manda también en el panel; la nube es el respaldo.
+  if (!ON_RENDER && llm.preferLocalOllama) {
+    try {
+      const text = await callOllama(cleanPrompt, { json: false })
+      if (String(text).trim()) {
+        return { text: String(text).trim(), source: 'llm', provider: 'ollama', model: ollamaState.lastUsedModel, errors }
+      }
+      errors.push('ollama: respuesta vacía')
+    } catch (err) {
+      errors.push(`ollama: ${err.message}`)
+    }
+  }
+
   const chain = [...new Set(['groq', llm.provider, 'openrouter', 'openai'])]
     .filter(provider => CLOUD_LLM_PROVIDERS.includes(provider))
 
@@ -166,7 +347,7 @@ export async function generatePanelText(prompt, { model, provider: requestedProv
         model: provider === 'openrouter' ? model : undefined,
       })
       if (String(text).trim()) {
-        return { text: String(text).trim(), source: 'llm', provider, errors }
+        return { text: String(text).trim(), source: 'llm', provider, model: llm.models[provider] || null, errors }
       }
       errors.push(`${provider}: respuesta vacía`)
     } catch (err) {
@@ -174,11 +355,11 @@ export async function generatePanelText(prompt, { model, provider: requestedProv
     }
   }
 
-  if (llm.provider === 'ollama') {
+  if (!ON_RENDER && !llm.preferLocalOllama) {
     try {
       const text = await callOllama(cleanPrompt, { json: false })
       if (String(text).trim()) {
-        return { text: String(text).trim(), source: 'llm', provider: 'ollama', errors }
+        return { text: String(text).trim(), source: 'llm', provider: 'ollama', model: ollamaState.lastUsedModel, errors }
       }
       errors.push('ollama: respuesta vacía')
     } catch (err) {
@@ -190,7 +371,7 @@ export async function generatePanelText(prompt, { model, provider: requestedProv
     text: fallbackPanelText(cleanPrompt),
     source: 'fallback',
     provider: 'local',
-    warning: 'La IA de texto no respondió (revisa GROQ_API_KEY o LLM_API_KEY en el servidor): la frase es de respaldo local. Puedes escribir la tuya.',
+    warning: 'La IA de texto no respondió (en local revisa que Ollama esté abierto; en la nube, GROQ_API_KEY): la frase es de respaldo local. Puedes escribir la tuya.',
     errors,
   }
 }
@@ -278,16 +459,18 @@ export async function generateScript({ topic, style = 'cinematografico' }) {
   const fallback = fallbackScript(cleanTopic, styleDesc)
 
   try {
-    const raw = await callLLM(buildPrompt(cleanTopic, styleDesc))
+    const { text: raw, provider, model } = await callLLM(buildPrompt(cleanTopic, styleDesc))
     const parsed = extractJson(raw)
     return {
       title: String(parsed.title || fallback.title).slice(0, 80),
       hook: String(parsed.hook || fallback.hook).slice(0, 160),
       scenes: normalizeScenes(parsed.scenes, cleanTopic, styleDesc),
       instagramCaption: String(parsed.instagramCaption || fallback.instagramCaption).slice(0, 2200),
-      generatedBy: 'llm',
+      generatedBy: provider,
+      llmProvider: provider,
+      llmModel: model,
     }
   } catch (err) {
-    return { ...fallback, generatedBy: 'fallback', llmError: err.message }
+    return { ...fallback, generatedBy: 'fallback', llmProvider: null, llmModel: null, llmError: err.message }
   }
 }

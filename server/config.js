@@ -90,7 +90,15 @@ const providerKeys = {
 export const llm = {
   provider: llmProvider,
   ollamaBaseUrl,
-  ollamaModel: process.env.OLLAMA_MODEL || 'llama3.1',
+  // Vacío = autodetectar el mejor modelo de texto instalado en su Ollama
+  // (GET /api/tags). Si se fija OLLAMA_MODEL se respeta si está instalado.
+  ollamaModel: process.env.OLLAMA_MODEL || '',
+  ollamaModelExplicit: Boolean(process.env.OLLAMA_MODEL),
+  // En local, su Ollama manda para el texto (guion, temas, captions) y la
+  // nube solo entra si Ollama no responde. En Render no hay Ollama: Groq.
+  // LLM_PREFER_LOCAL_OLLAMA=false devuelve la prioridad a la nube en local.
+  preferLocalOllama: !ON_RENDER &&
+    !['false', '0', 'no'].includes((process.env.LLM_PREFER_LOCAL_OLLAMA || 'true').toLowerCase()),
   apiKey: process.env.LLM_API_KEY || providerKeys[llmProvider] || '',
   model: process.env.LLM_MODEL || llmDefaults.model || '',
   baseUrl: (process.env.LLM_BASE_URL || llmDefaults.baseUrl || '').replace(/\/$/, ''),
@@ -133,6 +141,47 @@ export const storage = {
   },
 }
 
+// ---------- Voz en off (TTS) ----------
+// Por defecto Edge TTS (Microsoft Read Aloud): gratis, sin clave, funciona
+// en Node local (Windows) y en Render. Es un servicio online no oficial:
+// si falla, el Reel se renderiza igual sin voz (ver voiceover.js).
+// TTS_PROVIDER: edge (defecto) | openai | elevenlabs | off
+//   openai/elevenlabs solo se usan si se piden explícitamente Y hay clave;
+//   si fallan, se cae a Edge. Nunca se gasta en TTS sin pedirlo.
+function clampNumber(value, fallback, min, max) {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+}
+
+export const tts = {
+  provider: (process.env.TTS_PROVIDER || 'edge').toLowerCase(),
+  // Voz española por defecto (masculina). Otras: es-ES-ElviraNeural,
+  // es-MX-JorgeNeural, es-CO-GonzaloNeural, es-CO-SalomeNeural.
+  voice: process.env.TTS_VOICE || 'es-ES-AlvaroNeural',
+  rate: process.env.TTS_RATE || 'default',
+  openai: {
+    apiKey: process.env.OPENAI_API_KEY || '',
+    model: process.env.TTS_OPENAI_MODEL || 'gpt-4o-mini-tts',
+    voice: process.env.TTS_OPENAI_VOICE || 'alloy',
+  },
+  elevenlabs: {
+    apiKey: process.env.ELEVENLABS_API_KEY || '',
+    voiceId: process.env.ELEVENLABS_VOICE_ID || '',
+    model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
+  },
+  // Volumen de la música bajo la voz (0-1). Sin voz se usa algo más alto.
+  musicVolume: clampNumber(process.env.MUSIC_VOLUME, 0.1, 0, 0.5),
+}
+
+// ---------- Autopiloto ----------
+// Modo diario por defecto: 1 Reel al día a hora fija, listo para aprobar.
+// El modo por intervalo anterior sigue disponible (AUTOPILOT_MODE=interval).
+export const autopilotDefaults = {
+  mode: (process.env.AUTOPILOT_MODE || 'daily').toLowerCase() === 'interval' ? 'interval' : 'daily',
+  dailyTime: process.env.AUTOPILOT_DAILY_TIME || '07:00',
+  timeZone: process.env.AUTOPILOT_TIMEZONE || 'Europe/Madrid',
+}
+
 export const instagram = {
   accessToken: process.env.INSTAGRAM_ACCESS_TOKEN || '',
   accountId: process.env.INSTAGRAM_ACCOUNT_ID || '',
@@ -151,6 +200,10 @@ export function projectDir(projectId) {
 
 export function projectImagesDir(projectId) {
   return path.join(projectDir(projectId), 'images')
+}
+
+export function projectAudioDir(projectId) {
+  return path.join(projectDir(projectId), 'audio')
 }
 
 export function projectReelPath(projectId) {
