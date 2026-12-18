@@ -115,12 +115,48 @@ export async function callLLM(prompt) {
 // proveedor configurado, OpenRouter y Ollama local si aplica. Las claves
 // viven solo en el servidor. Si nada responde, devuelve un respaldo
 // marcado como tal para que el panel lo avise en vez de disfrazarlo.
-export async function generatePanelText(prompt, { model } = {}) {
+export async function listOllamaModels() {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const response = await fetch(`${llm.ollamaBaseUrl}/api/tags`, { signal: controller.signal })
+    if (!response.ok) throw new Error(`Ollama respondió ${response.status}`)
+    const data = await response.json()
+    return (data.models || []).map(m => m.name).filter(Boolean)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function generatePanelText(prompt, { model, provider: requestedProvider } = {}) {
   const cleanPrompt = String(prompt || '').trim()
   if (!cleanPrompt) throw new Error('Falta el prompt')
+  const errors = []
+
+  // Si el usuario eligió su Ollama local, se respeta: va primero y, si
+  // falla, el respaldo se marca como tal en vez de cambiar de proveedor
+  // en silencio. La llamada sale del backend, sin CORS del navegador.
+  if (requestedProvider === 'ollama') {
+    try {
+      const text = await callOllama(cleanPrompt, { json: false, model })
+      if (String(text).trim()) {
+        return { text: String(text).trim(), source: 'llm', provider: 'ollama', errors }
+      }
+      errors.push('ollama: respuesta vacía')
+    } catch (err) {
+      errors.push(`ollama: ${err.message}`)
+    }
+    return {
+      text: fallbackPanelText(cleanPrompt),
+      source: 'fallback',
+      provider: 'local',
+      warning: 'Tu Ollama local no respondió (revisa que esté abierto y el modelo descargado): la frase es de respaldo local. Puedes escribir la tuya.',
+      errors,
+    }
+  }
+
   const chain = [...new Set(['groq', llm.provider, 'openrouter', 'openai'])]
     .filter(provider => CLOUD_LLM_PROVIDERS.includes(provider))
-  const errors = []
 
   for (const provider of chain) {
     if (!llm.keys?.[provider] && !(provider === llm.provider && llm.apiKey)) continue

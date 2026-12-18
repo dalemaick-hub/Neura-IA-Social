@@ -1,8 +1,6 @@
 import { API_BASE, authHeaders } from './apiAuth'
 import { generateStudioText } from './studioService'
 
-const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
-
 const OPENROUTER_PROXY_URL = import.meta.env.VITE_OPENROUTER_PROXY_URL || `${API_BASE}/openrouter`
 
 export const OPENROUTER_DEFAULT_MODELS = [
@@ -11,39 +9,30 @@ export const OPENROUTER_DEFAULT_MODELS = [
   'google/gemma-3-27b-it:free',
 ]
 
+// Ollama se consulta a través del backend local: el navegador ya no
+// llama directo a localhost:11434, así no hay bloqueo CORS ni hace
+// falta configurar OLLAMA_ORIGINS.
 export async function fetchLocalModels() {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 4000)
+  const timer = setTimeout(() => controller.abort(), 10000)
   try {
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: controller.signal })
+    const response = await fetch(`${API_BASE}/text/ollama/models`, {
+      headers: authHeaders(),
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => null)
     if (!response.ok) {
-      throw new Error('No se pudo conectar con Ollama en localhost:11434')
+      throw new Error(data?.error || 'No se pudo conectar con tu Ollama local')
     }
-    const data = await response.json()
-    return (data.models || []).map(m => m.name)
+    return data.models || []
   } finally {
     clearTimeout(timer)
   }
 }
 
 export async function generateWithOllama({ model, prompt, signal }) {
-  const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      prompt,
-      stream: false,
-    }),
-    signal,
-  })
-
-  if (!response.ok) {
-    throw new Error(`Error de Ollama (${response.status})`)
-  }
-
-  const data = await response.json()
-  return (data.response || '').trim()
+  const result = await generateStudioText({ prompt, model, provider: 'ollama', signal })
+  return result
 }
 
 export async function generateWithOpenRouter({ model, prompt, signal }) {
@@ -78,7 +67,7 @@ export async function generateTextDetailedWithProvider({ provider, model, prompt
   if (provider === 'openrouter') {
     return { text: await generateWithOpenRouter({ model, prompt, signal }), source: 'llm', provider: 'openrouter' }
   }
-  return { text: await generateWithOllama({ model, prompt, signal }), source: 'llm', provider: 'ollama' }
+  return generateWithOllama({ model, prompt, signal })
 }
 
 export async function generateTextWithProvider(args) {

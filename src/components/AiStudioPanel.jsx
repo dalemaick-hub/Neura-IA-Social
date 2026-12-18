@@ -289,7 +289,10 @@ const PRESET_PROMPT_HINTS = {
 }
 
 export function AiStudioPanel({ onSaveToLibrary, onSaveBatchToLibrary, onGoToCalendar }) {
-  const [provider, setProvider] = useState('server')
+  // En su computador arranca con su Ollama local; desplegado, con el servidor.
+  const [provider, setProvider] = useState(() => (
+    /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) ? 'ollama' : 'server'
+  ))
   const [models, setModels] = useState([])
   const [selectedModel, setSelectedModel] = useState('')
   const [openRouterModel, setOpenRouterModel] = useState(OPENROUTER_DEFAULT_MODELS[0])

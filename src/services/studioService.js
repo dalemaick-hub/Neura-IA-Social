@@ -69,8 +69,8 @@ export async function generateStudioImage({ preset, topic, category, format, see
   })
 }
 
-export async function generateStudioText({ prompt, model, signal }) {
-  return postJson('/text/generate', { prompt, model }, {
+export async function generateStudioText({ prompt, model, provider, signal }) {
+  return postJson('/text/generate', { prompt, model, provider }, {
     signal,
     timeoutMs: 130000,
   })
